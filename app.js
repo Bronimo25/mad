@@ -453,6 +453,9 @@ function renderRecipes() {
 }
 
 // ---------- Familie (mål og smag) ----------
+const MODEL_OPTS = [['opus', 'Opus 5.5 (bedst)'], ['sonnet', 'Sonnet 5.5 (halv pris)'], ['haiku', 'Haiku 5.5 (billigst)']];
+const modelSelect = (id, val) => `<select class="input" id="${id}">${MODEL_OPTS.map(([k, l]) => `<option value="${k}"${k === (val || 'opus') ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+
 function renderFamily() {
   const p = state.prefs;
   const people = p.people || [];
@@ -482,6 +485,8 @@ function renderFamily() {
     <div class="card pad">
       <label class="field"><span>Portioner pr. ret</span><input class="input" id="fServings" type="number" min="1" max="20" inputmode="numeric" value="${esc(p.servings || 4)}"></label>
       <label class="field"><span>Indkøbsliste</span><select class="input" id="fList">${lists.map((l) => `<option${l.name === (p.list || 'Indkøb') ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>Claude til ugeforslag</span>${modelSelect('fModelPlan', (p.models || {}).plan)}</label>
+      <label class="field"><span>Claude til madlog</span>${modelSelect('fModelLog', (p.models || {}).log)}<small>Opus giver de bedste skøn. Haiku er langt billigst til de mange små madlog-kald.</small></label>
       <label class="field"><span>Kalender i iCloud</span><input class="input" id="fCal" value="${esc(p.calendar || 'Madplan')}"><small>Godkendte retter lægges her som heldagsbegivenheder, ligesom dashboardet læser dem.</small></label>
     </div>
     <button class="btn" id="saveFam" type="button">Gem</button>
@@ -517,6 +522,7 @@ async function saveFamily() {
     wishes: $('fWishes').value.trim(), pantry: $('fPantry').value.trim(),
     servings: Math.min(20, Math.max(1, Number($('fServings').value) || 4)),
     list: $('fList').value || 'Indkøb', calendar: $('fCal').value.trim() || 'Madplan',
+    models: { plan: $('fModelPlan').value, log: $('fModelLog').value },
     habits: [...document.querySelectorAll('[data-habit]')].filter((x) => x.checked).map((x) => x.dataset.habit),
   };
   const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
