@@ -18,6 +18,7 @@ let sb = null;
 const state = {
   me: '', tab: 'week', week: null, prefs: {}, recipes: new Map(), plan: new Map(), lists: [],
   summary: ls.get('mad-summary', null), filter: 'alle', search: '',
+  logDay: null, logPerson: ls.get('mad-log-person', ''), log: [], kids: [], habitTasks: [], habitDone: [], photo: null,
 };
 
 // ---------- Datoer ----------
@@ -87,6 +88,7 @@ async function fn(body) {
 
 // ---------- Data ----------
 async function loadAll() {
+  if (state.tab === 'log') loadLog().then(() => { if (state.tab === 'log') renderLog(); }).catch(() => {});
   const from = iso(addDays(state.week, -35)), to = iso(addDays(state.week, 21));
   const [prefs, recipes, plan, lists] = await Promise.all([
     sb.from('meal_prefs').select('data').eq('id', 1).maybeSingle(),
@@ -113,15 +115,16 @@ function scheduleReload() {
 function setTab(tab) {
   state.tab = tab;
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  render();
+  if (tab === 'log' && sb) { $('title').textContent = 'Madlog'; reloadLog(); } else render();
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('#tabbar button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
 function render() {
-  const t = { week: 'Madplan', recipes: 'Retter', family: 'Familie' }[state.tab];
+  const t = { week: 'Madplan', log: 'Madlog', recipes: 'Retter', family: 'Familie' }[state.tab];
   $('title').textContent = t;
   if (state.tab === 'week') renderWeek();
+  else if (state.tab === 'log') renderLog();
   else if (state.tab === 'recipes') renderRecipes();
   else renderFamily();
 }
@@ -470,6 +473,11 @@ function renderFamily() {
       <label class="field"><span>Faste ønsker</span><textarea class="input" id="fWishes" placeholder="Fx fisk to gange om ugen, fredag er hyggemad">${esc(p.wishes || '')}</textarea></label>
       <label class="field"><span>Basisvarer I altid har</span><textarea class="input" id="fPantry">${esc(p.pantry || '')}</textarea><small>Kommer ikke med på indkøbslisten. Skil med komma.</small></label>
     </div>
+    <div class="section-label">Sunde vaner for de voksne <span class="r">giver ⭐ i Opgaver</span></div>
+    <div class="card pad" id="habitBox">
+      ${HABITS.map((h) => `<label class="habit-opt"><input type="checkbox" data-habit="${h.key}"${(p.habits || []).includes(h.key) ? ' checked' : ''}><span>${h.emoji} ${esc(h.title)}</span>${h.auto ? '<small>krydses af automatisk fra madloggen</small>' : ''}</label>`).join('')}
+      <div class="muted small">Vanerne bliver til opgaver for hver voksen på dashboardets ⭐ Opgaver og kan krydses af i Madlog.</div>
+    </div>
     <div class="section-label">Indstillinger</div>
     <div class="card pad">
       <label class="field"><span>Portioner pr. ret</span><input class="input" id="fServings" type="number" min="1" max="20" inputmode="numeric" value="${esc(p.servings || 4)}"></label>
@@ -509,10 +517,279 @@ async function saveFamily() {
     wishes: $('fWishes').value.trim(), pantry: $('fPantry').value.trim(),
     servings: Math.min(20, Math.max(1, Number($('fServings').value) || 4)),
     list: $('fList').value || 'Indkøb', calendar: $('fCal').value.trim() || 'Madplan',
+    habits: [...document.querySelectorAll('[data-habit]')].filter((x) => x.checked).map((x) => x.dataset.habit),
   };
   const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
   if (error) return toast(`Kunne ikke gemme: ${error.message}`, 5000);
-  state.prefs = data; toast('Gemt');
+  state.prefs = data;
+  try { await syncHabits(data); toast('Gemt'); } catch (e) { toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); }
+}
+
+// ---------- Madlog (kun voksne) og sunde vaner ----------
+const MEALS = [['morgenmad', '🥣 Morgenmad'], ['frokost', '🥪 Frokost'], ['aftensmad', '🍽️ Aftensmad'], ['snack', '🍎 Snack']];
+// Vaner bliver til ⭐-opgaver (chores_tasks) for hver voksen; titlen er nøglen, så de kan genkendes
+const HABITS = [
+  { key: 'veg', title: '3 portioner grønt', emoji: '🥦', auto: (t) => t.veg >= 3 },
+  { key: 'protein', title: 'Proteinmål nået', emoji: '💪', auto: (t, g) => g.protein > 0 && t.protein >= g.protein },
+  { key: 'water', title: '2 liter vand', emoji: '💧' },
+  { key: 'sweets', title: 'Ingen slik eller sodavand', emoji: '🍏' },
+  { key: 'kcal', title: 'Holdt kcal-målet', emoji: '🎯' },
+];
+const mealNow = () => { const h = new Date().getHours(); return h < 10 ? 'morgenmad' : h < 14 ? 'frokost' : h >= 17 && h < 21 ? 'aftensmad' : 'snack'; };
+
+function logPerson() {
+  const names = adults().map((a) => a.name);
+  if (names.includes(state.logPerson)) return state.logPerson;
+  const mine = names.find((n) => String(state.me || '').toLowerCase().includes(n.toLowerCase()));
+  return mine || names[0] || '';
+}
+const goalsFor = (name) => { const a = adults().find((x) => x.name === name) || {}; return { kcal: Number(a.kcal) || 0, protein: Number(a.protein) || 0 }; };
+const kidFor = (name) => state.kids.find((k) => k.name.toLowerCase() === String(name).toLowerCase());
+
+async function loadLog() {
+  const day = state.logDay || todayIso();
+  const person = logPerson();
+  const [log, kids, tasks] = await Promise.all([
+    sb.from('food_log').select('*').eq('day', day).eq('person', person).order('created_at'),
+    sb.from('chores_kids').select('id,name,adult').eq('adult', true),
+    sb.from('chores_tasks').select('id,title,emoji,stars,kid_id,active').eq('active', true),
+  ]);
+  if (log.error) throw new Error(log.error.message);
+  state.log = log.data || [];
+  state.kids = kids.data || [];
+  const kid = kidFor(person);
+  const titles = HABITS.map((h) => h.title);
+  state.habitTasks = kid ? (tasks.data || []).filter((t) => t.kid_id === kid.id && titles.includes(t.title)) : [];
+  state.habitDone = [];
+  if (kid && state.habitTasks.length) {
+    const { data } = await sb.from('chores_done').select('id,task_id').eq('kid_id', kid.id).eq('day', day).in('task_id', state.habitTasks.map((t) => t.id));
+    state.habitDone = data || [];
+  }
+}
+let logTimer = 0;
+function scheduleLogReload() { clearTimeout(logTimer); logTimer = setTimeout(async () => { try { await loadLog(); if (state.tab === 'log') renderLog(); } catch { /* næste gang */ } }, 400); }
+
+const totals = (rows) => rows.reduce((a, r) => ({ kcal: a.kcal + (Number(r.kcal) || 0), protein: a.protein + (Number(r.protein) || 0), veg: a.veg + (Number(r.veg) || 0) }), { kcal: 0, protein: 0, veg: 0 });
+
+function bar(label, val, goal, unit, over) {
+  const pct = goal ? Math.min(100, Math.round((val / goal) * 100)) : 0;
+  const cls = goal && val > goal ? (over ? ' over' : ' ok') : goal && val >= goal ? ' ok' : '';
+  return `<div class="lbar"><div class="lbar-h"><span>${label}</span><b class="num">${num(val)}${goal ? ` / ${num(goal)}` : ''} ${unit}</b></div>
+    <div class="track"><i class="${cls.trim()}" style="width:${goal ? pct : 0}%"></i></div></div>`;
+}
+
+function renderLog() {
+  if (!state.logDay) state.logDay = todayIso();
+  const people = adults();
+  if (!people.length) {
+    $('view').innerHTML = '<div class="card pad muted">Madloggen er til de voksne. Sæt mindst én person som voksen under Familie, gerne med et kcal- og proteinmål.</div>';
+    return;
+  }
+  const person = logPerson();
+  const day = state.logDay; const today = todayIso();
+  const g = goalsFor(person);
+  const t = totals(state.log);
+  const left = g.kcal ? g.kcal - t.kcal : null;
+  const plan = state.plan.get(day); const dinner = plan && state.recipes.get(plan.recipe_id);
+  const hasDinner = state.log.some((r) => r.meal === 'aftensmad');
+  const sel = state.logMeal || mealNow();
+  const speech = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  const groups = MEALS.map(([k, label]) => {
+    const rows = state.log.filter((r) => r.meal === k);
+    if (!rows.length) return '';
+    const sum = totals(rows);
+    return `<div class="lgroup"><div class="lgroup-h"><span>${label}</span><small class="num">${num(sum.kcal)} kcal</small></div>
+      ${rows.map((r) => `<button class="lentry" data-entry="${r.id}" type="button"><span class="em">${esc(r.emoji)}</span>
+        <span class="lt"><b>${esc(r.title)}</b><small>${num(r.kcal)} kcal · ${num(r.protein)} g protein${Number(r.veg) ? ` · ${num(r.veg, 1)} grønt` : ''}${r.source === 'foto' ? ' · 📷' : r.source === 'tale' ? ' · 🎤' : ''}</small></span></button>`).join('')}</div>`;
+  }).join('');
+
+  const habits = state.habitTasks.map((task) => {
+    const h = HABITS.find((x) => x.title === task.title);
+    const done = state.habitDone.some((d) => d.task_id === task.id);
+    return `<button class="habit${done ? ' done' : ''}" data-habit-task="${task.id}" type="button"><span>${esc(task.emoji || h.emoji)}</span><b>${esc(task.title)}</b><small>${done ? '✓' : `+${task.stars} ⭐`}</small></button>`;
+  }).join('');
+
+  $('view').innerHTML = `
+    ${people.length > 1 ? `<div class="chips">${people.map((p) => `<button class="chip${p.name === person ? ' on' : ''}" data-person="${esc(p.name)}" type="button">${esc(p.name)}</button>`).join('')}</div>` : ''}
+    <div class="week-nav">
+      <button class="round" id="prevDay" type="button" aria-label="Dagen før">‹</button>
+      <div class="wk"><b>${day === today ? 'I dag' : fmtDay(day)}</b><small>${day === today ? fmtDay(day) : ''}</small></div>
+      <button class="round" id="nextDay" type="button" aria-label="Dagen efter"${day >= today ? ' disabled' : ''}>›</button>
+    </div>
+    <div class="card pad">
+      <div class="lsum"><div><b class="num">${left == null ? num(t.kcal) : num(Math.abs(left))}</b><small>${left == null ? 'kcal i dag' : left >= 0 ? 'kcal tilbage' : 'kcal over'}</small></div></div>
+      ${bar('Kalorier', t.kcal, g.kcal, 'kcal', true)}
+      ${bar('Protein', t.protein, g.protein, 'g', false)}
+      ${bar('Grønt', t.veg, 3, 'portioner', false)}
+      ${!g.kcal && !g.protein ? '<div class="muted small">Sæt dine mål under Familie.</div>' : ''}
+    </div>
+    ${habits ? `<div class="section-label">Sunde vaner</div><div class="habits">${habits}</div>` : ''}
+    <div class="section-label">Hvad har du spist?</div>
+    <div class="card pad addlog">
+      <div class="chips small">${MEALS.map(([k, label]) => `<button class="chip${k === sel ? ' on' : ''}" data-meal="${k}" type="button">${label}</button>`).join('')}</div>
+      ${state.photo ? `<div class="lphoto"><img src="${state.photo}" alt=""><button class="link-btn danger" id="dropPhoto" type="button">Fjern billede</button></div>` : ''}
+      <textarea class="input" id="logText" rows="2" placeholder="Fx 2 rugbrød med æg og en kaffe latte">${esc(state.logDraft || '')}</textarea>
+      <div class="btn-row">
+        <label class="btn soft icon" title="Tag billede"><input type="file" id="logPhoto" accept="image/*" capture="environment" hidden>📷</label>
+        ${speech ? '<button class="btn soft icon" id="logMic" type="button" title="Sig det">🎤</button>' : ''}
+        <button class="btn" id="logGo" type="button">Log</button>
+      </div>
+      ${dinner && !hasDinner ? `<button class="btn ghost" id="logDinner" type="button">${esc(dinner.emoji)} Aftensmad fra madplanen: ${esc(dinner.name)}${dinner.kcal ? ` (${num(dinner.kcal)} kcal)` : ''}</button>` : ''}
+      <div class="muted small">Claude skønner kcal, protein og grønt. Du kan rette tallene bagefter.</div>
+    </div>
+    ${groups || '<div class="muted small" style="text-align:center">Intet logget endnu.</div>'}
+  `;
+  const v = $('view');
+  v.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => { state.logPerson = b.dataset.person; ls.set('mad-log-person', state.logPerson); reloadLog(); });
+  $('prevDay').onclick = () => { state.logDay = iso(addDays(fromIso(day), -1)); reloadLog(); };
+  $('nextDay').onclick = () => { if (day < today) { state.logDay = iso(addDays(fromIso(day), 1)); reloadLog(); } };
+  v.querySelectorAll('[data-meal]').forEach((b) => b.onclick = () => { state.logMeal = b.dataset.meal; state.logDraft = $('logText').value; renderLog(); });
+  $('logText').oninput = (e) => { state.logDraft = e.target.value; };
+  $('logPhoto').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    try { state.photo = await shrinkImage(f); state.logDraft = $('logText').value; renderLog(); } catch { toast('Kunne ikke læse billedet'); }
+  };
+  if ($('dropPhoto')) $('dropPhoto').onclick = () => { state.photo = null; renderLog(); };
+  if ($('logMic')) $('logMic').onclick = () => listen($('logMic'));
+  $('logGo').onclick = () => submitLog(sel);
+  if ($('logDinner')) $('logDinner').onclick = () => logDinner(dinner);
+  v.querySelectorAll('[data-entry]').forEach((b) => b.onclick = () => openEntry(b.dataset.entry));
+  v.querySelectorAll('[data-habit-task]').forEach((b) => b.onclick = () => toggleHabit(b.dataset.habitTask));
+}
+
+async function reloadLog() {
+  state.log = []; state.habitTasks = []; renderLog();
+  try { await loadLog(); renderLog(); } catch (e) { toast(`Kunne ikke hente madloggen: ${e.message}`, 5000); }
+}
+
+// Billede gøres højst 1280 px og JPEG, så det er hurtigt at sende
+async function shrinkImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.8);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+let spokeIt = false;
+function listen(btn) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const r = new SR(); r.lang = 'da-DK'; r.interimResults = true; r.continuous = false;
+  const start = $('logText').value.trim();
+  btn.classList.add('rec'); btn.textContent = '⏺';
+  r.onresult = (e) => {
+    const txt = [...e.results].map((x) => x[0].transcript).join(' ');
+    $('logText').value = (start ? `${start} ` : '') + txt; state.logDraft = $('logText').value; spokeIt = true;
+  };
+  r.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Kunne ikke høre dig. Tjek at mikrofonen er tilladt.'); };
+  r.onend = () => { btn.classList.remove('rec'); btn.textContent = '🎤'; };
+  r.start();
+}
+
+async function submitLog(meal) {
+  const text = $('logText').value.trim();
+  if (!text && !state.photo) return toast('Skriv, sig eller tag et billede af maden');
+  busy(true, 'Claude kigger på maden…', 'Det tager typisk 5-15 sekunder.');
+  try {
+    const { entry } = await fn({ action: 'log', person: logPerson(), day: state.logDay || todayIso(), meal, text, image: state.photo || undefined, source: spokeIt ? 'tale' : 'tekst' });
+    state.log.push(entry); state.photo = null; state.logDraft = ''; spokeIt = false;
+    toast(`${entry.emoji} ${entry.title}: ${num(entry.kcal)} kcal`);
+    await autoHabits(); renderLog();
+  } catch (e) { toast(e.message, 5000); } finally { busy(false); }
+}
+
+async function logDinner(r) {
+  const n = Number(r.servings) || 4;
+  const row = { person: logPerson(), day: state.logDay || todayIso(), meal: 'aftensmad', title: r.name, emoji: r.emoji || '🍽️',
+    kcal: Math.round(Number(r.kcal) || 0), protein: Math.round(Number(r.protein) || 0), veg: Number(r.veg) || 0, items: [], source: 'madplan',
+    note: `1 voksenportion af ${n}`, created_by: state.me };
+  const { data, error } = await sb.from('food_log').insert(row).select('*').single();
+  if (error) return toast(`Kunne ikke logge: ${error.message}`, 5000);
+  state.log.push(data); await autoHabits(); renderLog();
+}
+
+function openEntry(id) {
+  const r = state.log.find((x) => x.id === id); if (!r) return;
+  const items = Array.isArray(r.items) ? r.items : [];
+  openSheet(`<h2>${esc(r.emoji)} ${esc(r.title)}</h2>
+    ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}
+    ${items.map((i) => `<div class="ing"><span>${esc(i.name)}<small class="muted"> ${esc(i.amount || '')}</small></span><span class="num">${num(i.kcal)} kcal</span></div>`).join('')}
+    <div class="lfields">
+      <label class="field"><span>kcal</span><input class="input" id="eKcal" type="number" inputmode="numeric" value="${esc(r.kcal)}"></label>
+      <label class="field"><span>Protein g</span><input class="input" id="eProt" type="number" inputmode="numeric" value="${esc(r.protein)}"></label>
+      <label class="field"><span>Grønt</span><input class="input" id="eVeg" type="number" inputmode="decimal" step="0.5" value="${esc(r.veg)}"></label>
+    </div>
+    <label class="field"><span>Måltid</span><select class="input" id="eMeal">${MEALS.map(([k, l]) => `<option value="${k}"${k === r.meal ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <button class="btn" id="eSave" type="button">Gem</button>
+    <button class="btn ghost" id="eDel" type="button" style="margin-top:.5rem;color:var(--urgent)">Slet</button>`);
+  $('eSave').onclick = async () => {
+    const upd = { kcal: Math.max(0, Math.round(Number($('eKcal').value) || 0)), protein: Math.max(0, Math.round(Number($('eProt').value) || 0)), veg: Math.max(0, Number(String($('eVeg').value).replace(',', '.')) || 0), meal: $('eMeal').value };
+    const { error } = await sb.from('food_log').update(upd).eq('id', id);
+    if (error) return toast(`Kunne ikke gemme: ${error.message}`, 5000);
+    Object.assign(r, upd); closeSheet(); await autoHabits(); renderLog();
+  };
+  $('eDel').onclick = async () => {
+    const { error } = await sb.from('food_log').delete().eq('id', id);
+    if (error) return toast(`Kunne ikke slette: ${error.message}`, 5000);
+    state.log = state.log.filter((x) => x.id !== id); closeSheet(); renderLog();
+  };
+}
+
+async function toggleHabit(taskId) {
+  const task = state.habitTasks.find((t) => t.id === taskId); const kid = kidFor(logPerson());
+  if (!task || !kid) return;
+  const done = state.habitDone.find((d) => d.task_id === taskId);
+  if (done) {
+    const { error } = await sb.from('chores_done').delete().eq('id', done.id);
+    if (error) return toast(error.message, 5000);
+    state.habitDone = state.habitDone.filter((d) => d !== done);
+  } else {
+    const { data, error } = await sb.from('chores_done').insert({ task_id: taskId, kid_id: kid.id, day: state.logDay || todayIso(), stars: task.stars || 1, created_by: state.me }).select('id,task_id').single();
+    if (error) return toast(error.message, 5000);
+    state.habitDone.push(data); toast(`+${task.stars || 1} ⭐`);
+  }
+  renderLog();
+}
+
+// Grønt og protein krydses af af sig selv, når madloggen når målet (kun i dag)
+async function autoHabits() {
+  if ((state.logDay || todayIso()) !== todayIso()) return;
+  const kid = kidFor(logPerson()); if (!kid) return;
+  const t = totals(state.log); const g = goalsFor(logPerson());
+  for (const task of state.habitTasks) {
+    const h = HABITS.find((x) => x.title === task.title);
+    if (!h || !h.auto || !h.auto(t, g) || state.habitDone.some((d) => d.task_id === task.id)) continue;
+    const { data } = await sb.from('chores_done').insert({ task_id: task.id, kid_id: kid.id, day: todayIso(), stars: task.stars || 1, created_by: 'Madlog' }).select('id,task_id').single();
+    if (data) { state.habitDone.push(data); toast(`${task.emoji} ${task.title}: +${task.stars || 1} ⭐`); }
+  }
+}
+
+// Valgte vaner oprettes/aktiveres som opgaver for hver voksen; fravalgte sættes på pause
+async function syncHabits(prefs) {
+  const want = new Set(prefs.habits || []);
+  const { data: kids, error: kErr } = await sb.from('chores_kids').select('id,name').eq('adult', true);
+  if (kErr) throw new Error(kErr.message);
+  const names = (prefs.people || []).filter((p) => p.adult).map((p) => p.name.toLowerCase());
+  const mine = (kids || []).filter((k) => names.includes(k.name.toLowerCase()));
+  const { data: tasks, error } = await sb.from('chores_tasks').select('id,title,kid_id,active').in('title', HABITS.map((h) => h.title));
+  if (error) throw new Error(error.message);
+  for (const h of HABITS) {
+    for (const k of mine) {
+      const t = (tasks || []).find((x) => x.title === h.title && x.kid_id === k.id);
+      if (want.has(h.key) && !t) {
+        const r = await sb.from('chores_tasks').insert({ title: h.title, emoji: h.emoji, stars: 1, kid_id: k.id, active: true, position: 900 });
+        if (r.error) throw new Error(r.error.message);
+      } else if (t && t.active !== want.has(h.key)) {
+        const r = await sb.from('chores_tasks').update({ active: want.has(h.key) }).eq('id', t.id);
+        if (r.error) throw new Error(r.error.message);
+      }
+    }
+  }
 }
 
 // ---------- Opstart og login ----------
@@ -537,6 +814,8 @@ async function boot() {
   sb.channel('mad').on('postgres_changes', { event: '*', schema: 'public', table: 'meal_plan' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_recipes' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_prefs' }, scheduleReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'food_log' }, () => { if (state.tab === 'log') scheduleLogReload(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'chores_done' }, () => { if (state.tab === 'log') scheduleLogReload(); })
     .subscribe((s) => $('syncDot').classList.toggle('offline', s !== 'SUBSCRIBED'));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleReload(); });
 }
