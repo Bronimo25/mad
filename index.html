@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Mad</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#F7F5F0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Mad">
+<meta name="format-detection" content="telephone=no">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<link rel="stylesheet" href="style.css?v=20261213">
+</head>
+<body>
+
+<!-- ---------- Login ---------- -->
+<div class="auth hidden" id="auth">
+  <div class="auth-card">
+    <img class="auth-logo" src="icons/icon-192.png" alt="">
+    <h1>Mad</h1>
+    <p>Ugens madplan, retter og indkøb. Log ind med samme konto som dashboardet, indkøb og træning.</p>
+    <input class="input" id="authEmail" type="email" placeholder="E-mail" autocomplete="username" inputmode="email" aria-label="E-mail">
+    <input class="input" id="authPassword" type="password" placeholder="Adgangskode" autocomplete="current-password" aria-label="Adgangskode">
+    <button class="btn" id="authLoginBtn" type="button">Log ind</button>
+    <div class="err" id="authError"></div>
+  </div>
+</div>
+
+<!-- ---------- App ---------- -->
+<div id="app" class="hidden">
+  <header class="top">
+    <div class="top-row">
+      <h1 id="title">Uge</h1>
+      <span class="sync-dot" id="syncDot" title="Synkroniseret"></span>
+    </div>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-tab="week" type="button"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Uge</span></button>
+    <button data-tab="recipes" type="button"><svg viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zm0 0A2 2 0 0 0 6 22h13v-4"/></svg><span>Retter</span></button>
+    <button data-tab="family" type="button"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.2c.5-.1 1-.2 1.5-.2 2.8 0 5 2.2 5 5"/></svg><span>Familie</span></button>
+  </nav>
+</div>
+
+<!-- Ark (bundark) til ret, bytte og indkøb -->
+<div class="sheet-bg hidden" id="sheetBg"></div>
+<section class="sheet hidden" id="sheet" role="dialog" aria-modal="true"><div class="sheet-grip"></div><div id="sheetBody"></div></section>
+
+<!-- Claude tænker -->
+<div class="busy hidden" id="busy"><div class="busy-card"><div class="spark">✨</div><b id="busyTitle">Claude tænker…</b><small id="busyText">Det tager typisk 20-60 sekunder.</small></div></div>
+
+<div class="toast" id="toast"><span id="toastMsg"></span></div>
+
+<script src="app.js?v=20261213"></script>
+</body>
+</html>
