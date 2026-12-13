@@ -124,11 +124,19 @@ textarea.input{min-height:70px;resize:vertical;line-height:1.4;}
 .ing.home{color:var(--muted);}
 .steps{margin:0;padding-left:1.2rem;}
 .steps li{margin:.35rem 0;line-height:1.45;font-size:.92rem;}
-.shop{display:flex;align-items:center;gap:.6rem;padding:.5rem 0;border-bottom:1px solid var(--line);font-size:.92rem;}
-.shop input{width:20px;height:20px;accent-color:var(--accent);flex:none;}
-.shop .q{margin-left:auto;color:var(--muted);white-space:nowrap;font-size:.85rem;}
-.shop.off{opacity:.5;}
-.cat{font-size:.7rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:.8rem 0 .1rem;}
+.shop-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem;}
+.shop-tile{display:flex;align-items:center;gap:.55rem;text-align:left;padding:.6rem .65rem;border-radius:14px;border:1.5px solid var(--line);background:var(--bg-alt);min-height:56px;transition:background .15s,border-color .15s,opacity .15s;}
+.shop-tile.on{background:var(--accent-soft);border-color:var(--accent);}
+.shop-tile:not(.on){opacity:.55;}
+.shop-tile:not(.on) b{text-decoration:line-through;text-decoration-color:var(--muted);}
+.shop-check{width:26px;height:26px;border-radius:50%;border:2px solid var(--muted);flex:none;display:grid;place-items:center;}
+.shop-tile.on .shop-check{background:var(--accent);border-color:var(--accent);}
+.shop-tile.on .shop-check::after{content:'';width:7px;height:12px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:translateY(-1px) rotate(45deg);}
+.shop-txt{display:flex;flex-direction:column;min-width:0;}
+.shop-txt b{font-weight:600;font-size:.9rem;line-height:1.2;overflow-wrap:break-word;hyphens:auto;-webkit-hyphens:auto;}
+.shop-txt small{color:var(--muted);font-size:.76rem;margin-top:.1rem;}
+.shop-foot{position:sticky;bottom:calc(-1 * env(safe-area-inset-bottom));padding:.8rem 0 calc(.4rem + env(safe-area-inset-bottom));margin-top:.6rem;background:linear-gradient(transparent,var(--bg) 30%);}
+.cat{font-size:.7rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:.9rem 0 .45rem;}
 .stepper{display:inline-flex;align-items:center;gap:.4rem;font-size:.85rem;color:var(--muted);}
 .stepper button{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--bg-alt);}
 

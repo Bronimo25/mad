@@ -391,21 +391,29 @@ async function openShop(days, entries) {
   const lists = state.lists;
   let listId = (lists.find((l) => l.name === listName) || lists[0] || {}).id;
   const groups = CATEGORIES.concat([...new Set(items.map((i) => i.category))].filter((c) => !CATEGORIES.includes(c)));
-  const draw = () => {
-    const on = items.filter((i) => i.on).length;
-    openSheet(`
-      <h2>🛒 Til indkøbslisten</h2>
-      <div class="muted">${entries.length === 1 ? esc(entries[0].recipe.name) : `${entries.length} retter`} · fjern flueben ved det, I har hjemme.</div>
-      <div class="field" style="margin-top:.7rem"><span>Liste</span><select class="input" id="shopList">${lists.map((l) => `<option value="${l.id}"${l.id === listId ? ' selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
-      ${groups.filter((g) => items.some((i) => i.category === g)).map((g) => `<div class="cat">${esc(g)}</div>${items.map((it, ix) => it.category !== g ? '' : `
-        <label class="shop${it.on ? '' : ' off'}"><input type="checkbox" data-ix="${ix}"${it.on ? ' checked' : ''}>${esc(it.name)}${it.home ? ' <small class="muted">(har vi)</small>' : ''}<span class="q">${esc(shopQty(it) || fmtQty(it.qty, it.unit))}${it.store ? ` · ${esc(it.store)}` : ''}</span></label>`).join('')}`).join('')}
-      <button class="btn" id="shopGo" type="button" style="margin-top:1rem"${on ? '' : ' disabled'}>Læg ${on} ${on === 1 ? 'vare' : 'varer'} på listen</button>
-    `);
-    $('shopList').onchange = (e) => { listId = e.target.value; };
-    $('sheetBody').querySelectorAll('[data-ix]').forEach((c) => c.onchange = () => { items[c.dataset.ix].on = c.checked; draw(); });
-    $('shopGo').onclick = () => addToShopping(items.filter((i) => i.on), listId, entries);
-  };
-  draw();
+  const CAT_EMOJI = { 'Frugt & grønt': '🥦', 'Kød & fisk': '🥩', 'Mejeri & æg': '🥚', 'Brød & bageri': '🍞', 'Kolonial': '🥫', 'Bagning & krydderier': '🧂', 'Frost': '🧊', 'Pålæg': '🧀', 'Drikkevarer': '🧃', 'Andet': '🛍️' };
+  const btnText = () => { const on = items.filter((i) => i.on).length; return [on, `Læg ${on} ${on === 1 ? 'vare' : 'varer'} på listen`]; };
+  const [on0, txt0] = btnText();
+  openSheet(`
+    <h2>🛒 Til indkøbslisten</h2>
+    <div class="muted">${entries.length === 1 ? esc(entries[0].recipe.name) : `${entries.length} retter`} · tryk på det, I har hjemme, for at fjerne det.</div>
+    <div class="field" style="margin-top:.7rem"><span>Liste</span><select class="input" id="shopList">${lists.map((l) => `<option value="${l.id}"${l.id === listId ? ' selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
+    ${groups.filter((g) => items.some((i) => i.category === g)).map((g) => `
+      <div class="cat"><span>${CAT_EMOJI[g] || '🛍️'} ${esc(g)}</span></div>
+      <div class="shop-grid">${items.map((it, ix) => it.category !== g ? '' : `
+        <button type="button" class="shop-tile${it.on ? ' on' : ''}" data-ix="${ix}" aria-pressed="${it.on}">
+          <span class="shop-check" aria-hidden="true"></span>
+          <span class="shop-txt"><b>${esc(it.name)}</b><small>${esc(shopQty(it) || fmtQty(it.qty, it.unit))}${it.home ? ' · har vi' : ''}${it.store ? ` · ${esc(it.store)}` : ''}</small></span>
+        </button>`).join('')}</div>`).join('')}
+    <div class="shop-foot"><button class="btn" id="shopGo" type="button"${on0 ? '' : ' disabled'}>${txt0}</button></div>
+  `);
+  $('shopList').onchange = (e) => { listId = e.target.value; };
+  $('sheetBody').querySelectorAll('[data-ix]').forEach((t) => t.onclick = () => {
+    const it = items[t.dataset.ix]; it.on = !it.on;
+    t.classList.toggle('on', it.on); t.setAttribute('aria-pressed', it.on);
+    const [on, txt] = btnText(); $('shopGo').textContent = txt; $('shopGo').disabled = !on;
+  });
+  $('shopGo').onclick = () => addToShopping(items.filter((i) => i.on), listId, entries);
 }
 
 async function addToShopping(items, listId, entries) {
