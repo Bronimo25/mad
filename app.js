@@ -531,13 +531,15 @@ function renderFamily() {
       <label class="field"><span>Kalender i iCloud</span><input class="input" id="fCal" value="${esc(p.calendar || 'Madplan')}"><small>Godkendte retter lægges her som heldagsbegivenheder, ligesom dashboardet læser dem.</small></label>
     </div>
     <button class="btn" id="saveFam" type="button">Gem</button>
-    <div class="muted small" style="text-align:center;margin-top:1rem">Logget ind som ${esc(state.me)} · <button class="link-btn" id="logout" type="button">Log ud</button></div>
+    <div class="section-label">Grundindstillinger <span class="r">ens i alle familiens apps</span></div>
+    <div class="card pad" id="baseSettings"></div>
+    <div class="muted small" style="text-align:center;margin-top:.6rem">Logget ind som ${esc(state.me)}</div>
   `;
   const bindPeople = () => $('people').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { b.closest('.person').remove(); });
   bindPeople();
   $('addPerson').onclick = () => { $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now())); bindPeople(); };
   $('saveFam').onclick = saveFamily;
-  $('logout').onclick = async () => { await sb.auth.signOut({ scope: 'local' }); location.reload(); };
+  if (window.BronimoSettings) BronimoSettings.mount($('baseSettings'), { sb });
 }
 
 function personRow(x, i) {
@@ -987,6 +989,7 @@ async function boot() {
   state.me = name;
   showApp();
   if (window.BronimoPasskey) BronimoPasskey.offer(sb);
+  if (window.BronimoSettings) BronimoSettings.init(sb);
   state.week = defaultWeek();
   const cache = ls.get('mad-cache', null);
   if (cache) {

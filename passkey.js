@@ -1,5 +1,5 @@
 // Fælles Face ID-login (passkeys) til familiens apps på *.bronimo.dk.
-// Samme fil ligger i dashboardet, indkøb, træning og mad. Ret den ens alle steder.
+// Samme fil ligger i dashboardet, indkøb, træning, mad, todo, budget og cyklus. Ret den ens alle steder.
 //
 // Bygger på Supabase passkeys (eksperimentelt, kræver supabase-js ≥ 2.105 og
 // createClient(..., { auth: { experimental: { passkey: true } } })).
@@ -11,15 +11,15 @@
 //     sætter en "Log ind med Face ID"-knap ind under adgangskode-knappen.
 //   BronimoPasskey.offer(sb)
 //     kaldes efter login med adgangskode og tilbyder at slå Face ID til på denne enhed.
-//   BronimoPasskey.enroll(sb) / BronimoPasskey.forget()
-//     til en evt. knap i indstillinger.
+//   BronimoPasskey.enroll(sb) / BronimoPasskey.disable() / BronimoPasskey.state()
+//     til knappen under Grundindstillinger (bronimo-settings.js).
 (() => {
   'use strict';
   if (window.BronimoPasskey) return;
 
   // Gemmes pr. enhed (og pr. app-adresse). Serverens liste over passkeys siger ikke, hvilken enhed de ligger på,
   // så en passkey fra pc'en (Windows Hello) må ikke få telefonen til at springe tilbuddet over.
-  const KEY = 'bronimo.passkey.device'; // { enrolled: true } eller { snooze: tidspunkt }
+  const KEY = 'bronimo.passkey.device'; // { enrolled: true }, { snooze: tidspunkt } eller { off: true }
   const SNOOZE_DAYS = 30;
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
   const write = (v) => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch {} };
@@ -90,6 +90,7 @@
   async function attachLogin(sb, opts = {}) {
     const { after, msg = () => {}, onSession } = opts;
     if (!after || !hasApi(sb) || !(await supported())) return null;
+    if (read().off) return null; // slået fra under Grundindstillinger på denne enhed
     style();
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -131,7 +132,7 @@
   async function offer(sb, opts = {}) {
     if (offered || justSignedIn || !hasApi(sb) || !(await supported())) return;
     const st = read();
-    if (st.enrolled) return;
+    if (st.enrolled || st.off) return;
     if (!opts.force && st.snooze && Date.now() - st.snooze < SNOOZE_DAYS * 864e5) return;
     // Spørg også selvom kontoen har passkeys på andre enheder. Findes den allerede her
     // (fx synket via iCloud), afviser enheden blot oprettelsen, og så huskes det.
@@ -169,7 +170,11 @@
   }
 
   window.BronimoPasskey = {
-    label, supported, attachLogin, offer, enroll,
+    label, supported, attachLogin, offer, enroll, explain,
+    state: () => ({ enrolled: !!read().enrolled, off: !!read().off }),
+    markEnrolled() { write({ enrolled: true }); },
+    // Fra på denne enhed: ingen Face ID-knap ved login og intet tilbud. Passkeyen bliver liggende, så "Slå til" virker igen.
+    disable() { write({ off: true }); },
     forget() { try { localStorage.removeItem(KEY); } catch {} },
   };
 })();
