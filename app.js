@@ -333,6 +333,9 @@ function isPantry(name, words) {
   return words.some((w) => n === w || n.split(/[\s-]+/).includes(w) || (w.length > 4 && n.includes(w)));
 }
 
+// Løs nøgle til at genkende samme vare: små bogstaver, uden "øko" og tegn, fx "Agurk (øko)" = "agurk"
+const looseKey = (s) => String(s || '').toLowerCase().replace(/[^a-zæøå0-9 ]+/g, ' ').replace(/(^|\s)øko(logiske?)?(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+
 // Saml ingredienser fra flere retter: samme navn og enhed lægges sammen
 function collect(entries) {
   const map = new Map();
@@ -368,13 +371,16 @@ async function openShop(days, entries) {
   if (!entries.length) return toast('Ingen retter at handle ind til');
   const items = collect(entries);
   const pantry = pantryWords();
-  // Katalog fra indkøbsappen: kendt kategori og butik
-  const keys = items.map((i) => i.name.toLowerCase());
-  const { data: cat } = await sb.from('shopping_catalog').select('name_key,name,category,last_store').in('name_key', keys);
-  const catalog = new Map((cat || []).map((c) => [c.name_key, c]));
+  // Indkøbsappens katalog: samme varenavn, kategori og butik som I plejer, så der ikke kommer dubletter
+  const { data: cat } = await sb.from('shopping_catalog').select('name_key,name,category,last_store,use_count').order('use_count', { ascending: false }).limit(1000);
+  const exact = new Map(); const loose = new Map();
+  for (const c of cat || []) {
+    if (!exact.has(c.name_key)) exact.set(c.name_key, c);
+    const k = looseKey(c.name); if (k && !loose.has(k)) loose.set(k, c);
+  }
   items.forEach((i) => {
-    const c = catalog.get(i.name.toLowerCase());
-    if (c) { i.name = c.name || i.name; i.category = c.category || i.category; i.store = c.last_store || null; }
+    const c = exact.get(i.name.toLowerCase()) || loose.get(looseKey(i.name));
+    if (c) { i.name = c.name || i.name; i.category = c.category || i.category; i.store = c.last_store || null; i.known = true; }
     i.home = isPantry(i.name, pantry);
     i.on = !i.home;
   });
@@ -403,9 +409,9 @@ async function addToShopping(items, listId, entries) {
   if (!listId) return toast('Fandt ingen indkøbsliste');
   $('shopGo').disabled = true;
   const { data: existing } = await sb.from('shopping_items').select('name').eq('list_id', listId).eq('checked', false);
-  const have = new Set((existing || []).map((e) => e.name.trim().toLowerCase()));
+  const have = new Set((existing || []).map((e) => looseKey(e.name)));
   const dayNote = (it) => [...it.days].sort().map((d) => DAY_NAMES[fromIso(d).getDay()]).join(', ');
-  const rows = items.filter((i) => !have.has(i.name.toLowerCase())).map((i) => ({
+  const rows = items.filter((i) => !have.has(looseKey(i.name))).map((i) => ({
     list_id: listId, name: i.name, qty: shopQty(i) || null, category: i.category || 'Andet', store: i.store || null,
     note: entries.length === 1 ? `🍽️ ${entries[0].recipe.name}` : (i.days.size ? `🍽️ ${dayNote(i)}` : '🍽️ Madplan'),
     added_by: state.me || 'Mad', checked: false, urgent: false,
