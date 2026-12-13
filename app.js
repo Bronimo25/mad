@@ -45,21 +45,55 @@ function defaultWeek() {
 
 // ---------- Små hjælpere ----------
 let toastTimer = 0;
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2600, action) {
   $('toastMsg').textContent = msg; $('toast').classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('show'), ms);
+  const b = $('toastAct');
+  b.classList.toggle('hidden', !action);
+  b.textContent = action ? action.label : '';
+  b.onclick = action ? () => { $('toast').classList.remove('show'); b.classList.add('hidden'); action.run(); } : null;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').classList.remove('show'); b.onclick = null; }, ms);
 }
 function busy(on, title, text) {
   $('busy').classList.toggle('hidden', !on);
   if (on) { $('busyTitle').textContent = title || 'Claude tænker…'; $('busyText').textContent = text || 'Det tager typisk 20-60 sekunder.'; }
 }
-function openSheet(html) {
+// onClose køres, når arket lukkes (træk ned, tryk udenfor, ✕): luk = gem
+let sheetOnClose = null;
+function openSheet(html, onClose) {
+  sheetOnClose = onClose || null;
   $('sheetBody').innerHTML = html;
+  $('sheet').style.transform = '';
   $('sheet').classList.remove('hidden'); $('sheetBg').classList.remove('hidden');
   $('sheet').scrollTop = 0;
 }
-function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBg').classList.add('hidden'); $('sheetBody').innerHTML = ''; }
-$('sheetBg').addEventListener('click', closeSheet);
+function closeSheet() {
+  const f = sheetOnClose; sheetOnClose = null;
+  $('sheet').classList.add('hidden'); $('sheetBg').classList.add('hidden'); $('sheetBody').innerHTML = '';
+  $('sheet').style.transform = '';
+  if (f) f();
+}
+// Luk uden at køre onClose (fx når noget lige er slettet)
+function dropSheet() { sheetOnClose = null; closeSheet(); }
+$('sheetBg').addEventListener('click', () => closeSheet());
+// Træk arket ned for at lukke det
+(() => {
+  const el = $('sheet'); let y0 = null; let dy = 0;
+  el.addEventListener('touchstart', (e) => {
+    if (el.scrollTop > 0 || e.target.closest('input,select,textarea')) { y0 = null; return; }
+    y0 = e.touches[0].clientY; dy = 0;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    if (dy > 0) { el.style.transition = 'none'; el.style.transform = `translateY(${dy}px)`; }
+  }, { passive: true });
+  el.addEventListener('touchend', () => {
+    if (y0 == null) return;
+    el.style.transition = '';
+    if (dy > 90) closeSheet(); else el.style.transform = '';
+    y0 = null; dy = 0;
+  });
+})();
 
 const num = (n, dec = 0) => n == null || n === '' || !Number.isFinite(Number(n)) ? '' : Number(n).toLocaleString('da-DK', { maximumFractionDigits: dec });
 
@@ -651,7 +685,7 @@ function renderLog() {
         <button class="btn" id="logGo" type="button">Log</button>
       </div>
       ${dinner && !hasDinner ? `<button class="btn ghost" id="logDinner" type="button">${esc(dinner.emoji)} Aftensmad fra madplanen: ${esc(dinner.name)}${dinner.kcal ? ` (${num(dinner.kcal)} kcal)` : ''}</button>` : ''}
-      <div class="muted small">Claude skønner kcal, protein og grønt. Du kan rette tallene bagefter.</div>
+      <div class="muted small">Claude skønner kcal, protein og grønt. Bagefter kan du rette antal og gram eller fjerne linjer.</div>
     </div>
     ${groups || '<div class="muted small" style="text-align:center">Intet logget endnu.</div>'}
   `;
@@ -713,8 +747,8 @@ async function submitLog(meal) {
   try {
     const { entry } = await fn({ action: 'log', person: logPerson(), day: state.logDay || todayIso(), meal, text, image: state.photo || undefined, source: spokeIt ? 'tale' : 'tekst' });
     state.log.push(entry); state.photo = null; state.logDraft = ''; spokeIt = false;
-    toast(`${entry.emoji} ${entry.title}: ${num(entry.kcal)} kcal`);
     await autoHabits(); renderLog();
+    openEntry(entry.id, true);
   } catch (e) { toast(e.message, 5000); } finally { busy(false); }
 }
 
@@ -728,31 +762,167 @@ async function logDinner(r) {
   state.log.push(data); await autoHabits(); renderLog();
 }
 
-function openEntry(id) {
+// ---------- Ret et logget måltid: antal, gram og linjer ----------
+const round1 = (n) => Math.round(n * 10) / 10;
+const halfUp = (n) => Math.round(n * 2) / 2;
+const parseNum = (t) => Number(String(t).replace(',', '.').replace('½', '.5'));
+
+// Gør en linje regnbar. Nye linjer har qty/unit/grams fra Claude, ældre kun teksten "2 skiver (60 g)".
+function normItem(i) {
+  const amount = String(i.amount || '');
+  let grams = Number(i.grams) || null;
+  if (!grams) { const m = /(\d+(?:[.,]\d+)?)\s*(g|gram|ml)\b/i.exec(amount); if (m) grams = parseNum(m[1]); }
+  let qty = Number(i.qty) || null;
+  let unit = i.unit || '';
+  if (!qty) {
+    // "2 skiver (60 g)" giver 2 skiver; "150 g" er kun en mængde og giver 1 portion
+    const m = /^\s*(\d+(?:[.,]\d+)?|½)(?![\d.,])\s*([a-zæøå]*)/i.exec(amount);
+    if (m && !/^(g|gram|ml)$/i.test(m[2])) { qty = parseNum(m[1]) || 1; if (!unit) unit = m[2]; } else qty = 1;
+    if (!unit && grams) unit = 'portion';
+  }
+  const kcal = Number(i.kcal) || 0; const protein = Number(i.protein) || 0;
+  const veg = i.veg == null ? null : Number(i.veg) || 0;
+  return { name: String(i.name || ''), unit, qty, grams, kcal, protein, veg, base: { qty, grams, kcal, protein, veg } };
+}
+// Linjens tal ud fra antal og gram i forhold til Claudes oprindelige skøn
+function scaleItem(it) {
+  const f = it.base.grams && it.grams != null ? it.grams / it.base.grams : it.qty / (it.base.qty || 1);
+  it.kcal = Math.round(it.base.kcal * f); it.protein = round1(it.base.protein * f);
+  it.veg = it.base.veg == null ? null : round1(it.base.veg * f);
+}
+function itemOut(it) {
+  return { name: it.name, amount: `${num(it.qty, 1)}${it.unit ? ` ${it.unit}` : ''}${it.grams ? ` (${num(it.grams)} g)` : ''}`,
+    qty: it.qty, unit: it.unit, grams: it.grams ? Math.round(it.grams) : 0, kcal: it.kcal, protein: it.protein, veg: it.veg == null ? 0 : it.veg };
+}
+
+function openEntry(id, fresh = false) {
   const r = state.log.find((x) => x.id === id); if (!r) return;
-  const items = Array.isArray(r.items) ? r.items : [];
-  openSheet(`<h2>${esc(r.emoji)} ${esc(r.title)}</h2>
+  const orig = { kcal: r.kcal, protein: r.protein, veg: r.veg, meal: r.meal, items: r.items };
+  const lines = (Array.isArray(r.items) ? r.items : []).map(normItem);
+  const hadLines = lines.length > 0;
+  // Ældre linjer uden grønt pr. linje: grønt for hele måltidet skaleres med kcal
+  const vegKnown = lines.every((l) => l.veg != null);
+  const kcal0 = lines.reduce((a, l) => a + l.kcal, 0) || 1;
+  let meal = r.meal; let manual = { kcal: r.kcal, protein: r.protein, veg: r.veg };
+
+  const sums = () => {
+    if (!lines.length) return hadLines ? { kcal: 0, protein: 0, veg: 0 } : manual;
+    const kcal = lines.reduce((a, l) => a + l.kcal, 0);
+    return { kcal, protein: Math.round(lines.reduce((a, l) => a + l.protein, 0)),
+      veg: vegKnown ? halfUp(lines.reduce((a, l) => a + (l.veg || 0), 0)) : halfUp((Number(r.veg) || 0) * kcal / kcal0) };
+  };
+  const lineHtml = (l, i) => `<div class="eline" data-i="${i}">
+      <div class="eline-t"><b>${esc(l.name)}</b><small class="num">${num(l.kcal)} kcal · ${num(l.protein)} g protein</small></div>
+      <div class="eline-c">
+        <div class="qty"><button type="button" data-q="-1" aria-label="Færre">−</button><span class="num">${num(l.qty, 1)}${l.unit ? `<small> ${esc(l.unit)}</small>` : ''}</span><button type="button" data-q="1" aria-label="Flere">+</button></div>
+        ${l.grams != null ? `<label class="gram"><input class="input num" type="number" inputmode="decimal" value="${Math.round(l.grams)}" data-g aria-label="Gram"><span>g</span></label>` : '<span class="gram"></span>'}
+        <button class="xline" type="button" data-x aria-label="Fjern linje">✕</button>
+      </div></div>`;
+  const totHtml = () => { const t = sums(); return `<b class="num">${num(t.kcal)}</b> kcal · <b class="num">${num(t.protein)}</b> g protein · <b class="num">${num(t.veg, 1)}</b> grønt`; };
+
+  openSheet(`<div class="sheet-head"><h2>${esc(r.emoji)} ${esc(r.title)}</h2><button class="xclose" type="button" id="eClose" aria-label="Luk">✕</button></div>
     ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}
-    ${items.map((i) => `<div class="ing"><span>${esc(i.name)}<small class="muted"> ${esc(i.amount || '')}</small></span><span class="num">${num(i.kcal)} kcal</span></div>`).join('')}
-    <div class="lfields">
+    <div class="chips small emeal">${MEALS.map(([k, l]) => `<button class="chip${k === meal ? ' on' : ''}" data-emeal="${k}" type="button">${l}</button>`).join('')}</div>
+    ${hadLines ? `<div class="elines" id="eLines">${lines.map(lineHtml).join('')}</div>
+      <div class="eadd"><input class="input" id="eAddText" placeholder="Tilføj linje, fx 1 banan" enterkeyhint="done"><button class="btn soft" id="eAdd" type="button">Tilføj</button></div>
+      <div class="etot" id="eTot">${totHtml()}</div>`
+    : `<div class="lfields">
       <label class="field"><span>kcal</span><input class="input" id="eKcal" type="number" inputmode="numeric" value="${esc(r.kcal)}"></label>
       <label class="field"><span>Protein g</span><input class="input" id="eProt" type="number" inputmode="numeric" value="${esc(r.protein)}"></label>
       <label class="field"><span>Grønt</span><input class="input" id="eVeg" type="number" inputmode="decimal" step="0.5" value="${esc(r.veg)}"></label>
-    </div>
-    <label class="field"><span>Måltid</span><select class="input" id="eMeal">${MEALS.map(([k, l]) => `<option value="${k}"${k === r.meal ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-    <button class="btn" id="eSave" type="button">Gem</button>
-    <button class="btn ghost" id="eDel" type="button" style="margin-top:.5rem;color:var(--urgent)">Slet</button>`);
-  $('eSave').onclick = async () => {
-    const upd = { kcal: Math.max(0, Math.round(Number($('eKcal').value) || 0)), protein: Math.max(0, Math.round(Number($('eProt').value) || 0)), veg: Math.max(0, Number(String($('eVeg').value).replace(',', '.')) || 0), meal: $('eMeal').value };
+    </div>`}
+    <div class="muted small ehint">${fresh ? 'Ret antal og gram, hvis Claude har gættet forkert. ' : ''}Lukker du arket, gemmes det.</div>
+    <button class="btn ghost danger-btn" id="eDel" type="button">Slet måltid</button>`, () => save());
+
+  const box = $('eLines');
+  const refresh = (i) => {
+    const row = box.querySelector(`[data-i="${i}"]`);
+    if (row) row.querySelector('.eline-t small').textContent = `${num(lines[i].kcal)} kcal · ${num(lines[i].protein)} g protein`;
+    $('eTot').innerHTML = totHtml();
+  };
+  const redraw = () => { box.innerHTML = lines.map(lineHtml).join('') || '<div class="muted small" style="padding:.5rem 0">Ingen linjer. Tilføj en, eller slet måltidet.</div>'; $('eTot').innerHTML = totHtml(); };
+  if (box) {
+    box.addEventListener('click', (e) => {
+      const row = e.target.closest('.eline'); if (!row) return;
+      const i = Number(row.dataset.i); const l = lines[i];
+      const q = e.target.closest('[data-q]');
+      if (q) {
+        const up = q.dataset.q === '1';
+        const step = (up ? l.qty < 1 : l.qty <= 1) ? 0.5 : 1;
+        const nq = Math.max(0.5, round1(l.qty + (up ? step : -step)));
+        if (nq === l.qty) return;
+        if (l.grams != null) l.grams = (l.grams / l.qty) * nq;
+        l.qty = nq; scaleItem(l);
+        row.querySelector('.qty .num').innerHTML = `${num(l.qty, 1)}${l.unit ? `<small> ${esc(l.unit)}</small>` : ''}`;
+        const g = row.querySelector('[data-g]'); if (g) g.value = Math.round(l.grams);
+        refresh(i);
+      } else if (e.target.closest('[data-x]')) { lines.splice(i, 1); redraw(); }
+    });
+    box.addEventListener('input', (e) => {
+      if (!e.target.matches('[data-g]')) return;
+      const i = Number(e.target.closest('.eline').dataset.i); const l = lines[i];
+      const g = parseNum(e.target.value);
+      if (!Number.isFinite(g) || g < 0) return;
+      l.grams = g; scaleItem(l); refresh(i);
+    });
+    const add = async () => {
+      const text = $('eAddText').value.trim(); if (!text) return $('eAddText').focus();
+      const btn = $('eAdd'); btn.disabled = true; btn.textContent = '…';
+      try {
+        const { items } = await fn({ action: 'estimate', meal, text });
+        if (!$('eLines')) return; // arket blev lukket imens
+        (items || []).forEach((x) => lines.push(normItem(x)));
+        $('eAddText').value = ''; redraw();
+      } catch (err) { toast(err.message, 5000); } finally { if ($('eAdd')) { btn.disabled = false; btn.textContent = 'Tilføj'; } }
+    };
+    $('eAdd').onclick = add;
+    $('eAddText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+  }
+  $('sheetBody').querySelectorAll('[data-emeal]').forEach((b) => b.onclick = () => {
+    meal = b.dataset.emeal; $('sheetBody').querySelectorAll('[data-emeal]').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $('eClose').onclick = () => closeSheet();
+
+  async function save() {
+    let upd;
+    if (hadLines) {
+      const t = sums();
+      upd = { kcal: t.kcal, protein: t.protein, veg: t.veg, meal, items: lines.map(itemOut) };
+    } else {
+      manual = { kcal: Math.max(0, Math.round(Number($('eKcal')?.value ?? r.kcal) || 0)), protein: Math.max(0, Math.round(Number($('eProt')?.value ?? r.protein) || 0)),
+        veg: Math.max(0, parseNum($('eVeg')?.value ?? r.veg) || 0) };
+      upd = { ...manual, meal };
+    }
+    const same = upd.kcal === orig.kcal && upd.protein === orig.protein && Number(upd.veg) === Number(orig.veg) && upd.meal === orig.meal
+      && (!hadLines || JSON.stringify(upd.items) === JSON.stringify((orig.items || []).map((x) => itemOut(normItem(x)))));
+    if (same) return;
     const { error } = await sb.from('food_log').update(upd).eq('id', id);
     if (error) return toast(`Kunne ikke gemme: ${error.message}`, 5000);
-    Object.assign(r, upd); closeSheet(); await autoHabits(); renderLog();
+    Object.assign(r, upd); await autoHabits(); renderLog();
+    toast('Gemt ✓', 5000, { label: 'Fortryd', run: async () => {
+      const { error: e2 } = await sb.from('food_log').update(orig).eq('id', id);
+      if (e2) return toast(`Kunne ikke fortryde: ${e2.message}`, 5000);
+      Object.assign(r, orig); await autoHabits(); renderLog();
+    } });
+  }
+
+  // Slet er rød og spørger først
+  $('eDel').onclick = () => {
+    const b = $('eDel');
+    if (!b.classList.contains('confirm')) { b.classList.add('confirm'); b.textContent = 'Tryk igen for at slette'; setTimeout(() => { if (b.isConnected) { b.classList.remove('confirm'); b.textContent = 'Slet måltid'; } }, 4000); return; }
+    deleteEntry(r);
   };
-  $('eDel').onclick = async () => {
-    const { error } = await sb.from('food_log').delete().eq('id', id);
-    if (error) return toast(`Kunne ikke slette: ${error.message}`, 5000);
-    state.log = state.log.filter((x) => x.id !== id); closeSheet(); renderLog();
-  };
+}
+
+async function deleteEntry(r) {
+  const { error } = await sb.from('food_log').delete().eq('id', r.id);
+  if (error) return toast(`Kunne ikke slette: ${error.message}`, 5000);
+  state.log = state.log.filter((x) => x.id !== r.id); dropSheet(); renderLog();
+  toast(`${r.title} er slettet`, 5000, { label: 'Fortryd', run: async () => {
+    const { data, error: e2 } = await sb.from('food_log').insert(r).select('*').single();
+    if (e2) return toast(`Kunne ikke fortryde: ${e2.message}`, 5000);
+    state.log.push(data); state.log.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))); await autoHabits(); renderLog();
+  } });
 }
 
 async function toggleHabit(taskId) {
