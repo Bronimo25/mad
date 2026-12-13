@@ -14,7 +14,9 @@
 import Anthropic from 'npm:@anthropic-ai/sdk@1';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
-const ALLOWED_ORIGINS = ['https://mad.bronimo.dk', 'https://home.bronimo.dk', 'http://localhost:8000', 'http://localhost:8765'];
+// http og https (GitHub Pages kan svare på http, før https er slået til), samt github.io-adressen og lokal test.
+// Adgangen styres af login (allowed_users), ikke af CORS.
+const ALLOWED_ORIGIN = /^(https?:\/\/(mad|home)\.bronimo\.dk|https:\/\/bronimo25\.github\.io|http:\/\/localhost:\d+)$/i;
 const MODEL = 'claude-opus-5-5';
 const CLAUDE_KEY = (Deno.env.get('ANTHROPIC_API_KEY') || '').trim();
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -28,8 +30,9 @@ const WEEKDAY = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('da
 function cors(req: Request) {
   const origin = req.headers.get('origin') || '';
   return {
-    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Origin': ALLOWED_ORIGIN.test(origin) ? origin : 'https://mad.bronimo.dk',
+    'Access-Control-Allow-Headers': req.headers.get('access-control-request-headers') || 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Max-Age': '86400',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
