@@ -49,6 +49,7 @@
   function explain(e, what) {
     const code = (e && (e.code || e.error_code)) || '';
     const m = (e && e.message) || '';
+    if (/session_missing|session_not_found|Auth session missing/i.test(code + m + ((e && e.name) || ''))) return 'Du er blevet logget ud. Log ind igen og prøv så igen.';
     if (/passkey_disabled/.test(code + m)) return `${cap(label)} er ikke slået til på serveren endnu.`;
     if (/credential_not_found/.test(code + m)) return `${cap(label)} er ikke slået til for den konto. Log ind med adgangskode og slå det til igen.`;
     if (/credential_exists|PREVIOUSLY_REGISTERED|InvalidStateError/.test(code + m + ((e && e.name) || ''))) return `${cap(label)} er allerede slået til på denne enhed.`;
@@ -83,6 +84,8 @@
     + '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/>'
     + '<path d="M9 9v1M15 9v1M12 9v4h-1M9 15.5c1.7 1.3 4.3 1.3 6 0"/></svg>';
 
+  let justSignedIn = false; // lige logget ind med Face ID: spørg ikke om at slå det til i samme omgang
+
   // ---------- Log ind ----------
   async function attachLogin(sb, opts = {}) {
     const { after, msg = () => {}, onSession } = opts;
@@ -99,6 +102,7 @@
       try {
         const { data, error } = await sb.auth.signInWithPasskey();
         if (error) throw error;
+        justSignedIn = true;
         if (onSession && data && data.session) onSession(data.session);
       } catch (e) {
         if (!cancelled(e)) msg(explain(e, 'Login'));
@@ -125,7 +129,7 @@
 
   let offered = false;
   async function offer(sb, opts = {}) {
-    if (offered || !hasApi(sb) || !(await supported())) return;
+    if (offered || justSignedIn || !hasApi(sb) || !(await supported())) return;
     const st = read();
     if (st.enrolled) return;
     if (!opts.force && st.snooze && Date.now() - st.snooze < SNOOZE_DAYS * 864e5) return;
@@ -154,6 +158,11 @@
         if (cancelled(e)) { close(); return; }
         if (/credential_exists|PREVIOUSLY_REGISTERED|InvalidStateError/.test(`${e.code || ''} ${e.name || ''} ${e.message || ''}`)) { write({ enrolled: true }); close(); return; }
         p.textContent = explain(e, 'Opsætning');
+        if (/session_missing|session_not_found|Auth session missing/i.test(`${e.code || ''} ${e.name || ''} ${e.message || ''}`)) {
+          try { await sb.auth.signOut({ scope: 'local' }); } catch {}
+          setTimeout(() => location.reload(), 2500);
+          return;
+        }
         box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
       }
     });

@@ -495,7 +495,7 @@ function renderFamily() {
   bindPeople();
   $('addPerson').onclick = () => { $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now())); bindPeople(); };
   $('saveFam').onclick = saveFamily;
-  $('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  $('logout').onclick = async () => { await sb.auth.signOut({ scope: 'local' }); location.reload(); };
 }
 
 function personRow(x, i) {
@@ -805,7 +805,7 @@ let booted = false;
 async function boot() {
   if (booted) return; booted = true;
   const { data: name, error } = await sb.rpc('my_display_name');
-  if (error || !name) { await sb.auth.signOut(); booted = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
+  if (error || !name) { await sb.auth.signOut({ scope: 'local' }); booted = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
   state.me = name;
   showApp();
   if (window.BronimoPasskey) BronimoPasskey.offer(sb);
