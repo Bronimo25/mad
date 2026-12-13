@@ -17,7 +17,9 @@
   'use strict';
   if (window.BronimoPasskey) return;
 
-  const KEY = 'bronimo.passkey'; // { enrolled: true } eller { snooze: tidspunkt }
+  // Gemmes pr. enhed (og pr. app-adresse). Serverens liste over passkeys siger ikke, hvilken enhed de ligger på,
+  // så en passkey fra pc'en (Windows Hello) må ikke få telefonen til at springe tilbuddet over.
+  const KEY = 'bronimo.passkey.device'; // { enrolled: true } eller { snooze: tidspunkt }
   const SNOOZE_DAYS = 30;
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
   const write = (v) => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch {} };
@@ -97,10 +99,14 @@
       try {
         const { data, error } = await sb.auth.signInWithPasskey();
         if (error) throw error;
-        write({ enrolled: true });
         if (onSession && data && data.session) onSession(data.session);
       } catch (e) {
         if (!cancelled(e)) msg(explain(e, 'Login'));
+        else if (!read().enrolled) {
+          // Ingen passkey på denne enhed: iOS/Windows viser så en QR-kode til en anden enhed.
+          write({});
+          msg(`Fik du en QR-kode? Så er ${label} ikke slået til på denne enhed endnu. Log ind med adgangskoden, så tilbydes du at slå det til.`);
+        }
       } finally {
         btn.disabled = false;
       }
@@ -123,11 +129,8 @@
     const st = read();
     if (st.enrolled) return;
     if (!opts.force && st.snooze && Date.now() - st.snooze < SNOOZE_DAYS * 864e5) return;
-    // Har kontoen allerede en passkey (fx fra en anden app eller synket via iCloud), så spørg ikke.
-    try {
-      const { data } = await sb.auth.passkey.list();
-      if (Array.isArray(data) && data.length) { write({ enrolled: true }); return; }
-    } catch { /* fortsæt og spørg */ }
+    // Spørg også selvom kontoen har passkeys på andre enheder. Findes den allerede her
+    // (fx synket via iCloud), afviser enheden blot oprettelsen, og så huskes det.
     offered = true;
     style();
     const box = document.createElement('div');
