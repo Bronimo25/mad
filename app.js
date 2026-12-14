@@ -530,7 +530,7 @@ function renderFamily() {
       <label class="field"><span>Claude-model</span>${modelSelect('fModel', (p.models || {}).plan)}<small>Bruges til både ugeforslag og madlog. Opus er bedst (ca. 15 øre pr. foto), Sonnet koster det halve, og Haiku er langt billigst.</small></label>
       <label class="field"><span>Kalender i iCloud</span><input class="input" id="fCal" value="${esc(p.calendar || 'Madplan')}"><small>Godkendte retter lægges her som heldagsbegivenheder, ligesom dashboardet læser dem.</small></label>
     </div>
-    <button class="btn" id="saveFam" type="button">Gem</button>
+    <div class="muted small" style="text-align:center;margin:.2rem 0 .4rem">Ændringer gemmes med det samme</div>
     <div class="section-label">Grundindstillinger <span class="r">ens i alle familiens apps</span></div>
     <div class="card pad" id="baseSettings"></div>
     <div class="muted small" style="text-align:center;margin-top:.6rem">Logget ind som ${esc(state.me)}</div>
@@ -538,7 +538,10 @@ function renderFamily() {
   const bindPeople = () => $('people').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { b.closest('.person').remove(); });
   bindPeople();
   $('addPerson').onclick = () => { $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now())); bindPeople(); };
-  $('saveFam').onclick = saveFamily;
+  // Luk = gem (fælles regel): hver ændring gemmes kort efter, med Fortryd i 5 sekunder
+  const auto = () => { clearTimeout(famTimer); famTimer = setTimeout(saveFamily, 400); };
+  $('view').querySelectorAll('input, textarea, select').forEach((el) => el.addEventListener('change', auto));
+  $('people').addEventListener('click', (e) => { if (e.target.closest('[data-del]')) auto(); });
   if (window.BronimoSettings) BronimoSettings.mount($('baseSettings'), { sb });
 }
 
@@ -552,7 +555,10 @@ function personRow(x, i) {
   </div>`;
 }
 
+let famTimer = null;
 async function saveFamily() {
+  clearTimeout(famTimer);
+  if (!$('fLikes')) return; // Familie-siden er ikke åben længere
   const people = [...document.querySelectorAll('#people .person')].map((row) => {
     const v = (k) => row.querySelector(`[data-k="${k}"]`);
     const n = (k) => { const x = v(k).value.trim(); return x === '' ? null : Math.round(Number(x)); };
@@ -568,10 +574,19 @@ async function saveFamily() {
     models: { plan: $('fModel').value, log: $('fModel').value },
     habits: [...document.querySelectorAll('[data-habit]')].filter((x) => x.checked).map((x) => x.dataset.habit),
   };
+  if (JSON.stringify(data) === JSON.stringify(state.prefs)) return;
+  const prev = state.prefs;
   const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
   if (error) return toast(`Kunne ikke gemme: ${error.message}`, 5000);
   state.prefs = data;
-  try { await syncHabits(data); toast('Gemt'); } catch (e) { toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); }
+  try { await syncHabits(data); } catch (e) { return toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); }
+  BronimoSheet.saved(async () => {
+    const { error: e2 } = await sb.from('meal_prefs').upsert({ id: 1, data: prev, updated_at: new Date().toISOString() });
+    if (e2) throw e2;
+    state.prefs = prev;
+    try { await syncHabits(prev); } catch {}
+    if (state.tab === 'family') render();
+  });
 }
 
 // ---------- Madlog (kun voksne) og sunde vaner ----------
