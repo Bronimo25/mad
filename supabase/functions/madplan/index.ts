@@ -43,10 +43,12 @@ function cors(req: Request) {
 }
 
 type Prefs = {
-  servings?: number; people?: { name: string; adult?: boolean; kcal?: number | null; protein?: number | null }[];
+  servings?: number; people?: Person[];
   likes?: string; dislikes?: string; allergies?: string; wishes?: string; pantry?: string; calendar?: string;
   models?: { plan?: string; log?: string };
 };
+type Person = { name: string; adult?: boolean; kcal?: number | null; protein?: number | null;
+  profile?: { sex?: string; age?: number; height?: number; weight?: number; train?: number; daily?: string; goal?: string } };
 type Dish = {
   day: string; existing_recipe_id: string; name: string; emoji: string; minutes: number; servings: number;
   kcal: number; protein: number; veg: number; why: string; tags: string[];
@@ -102,7 +104,10 @@ Du foreslår sunde, familievenlige aftensmåltider, som danske børnefamilier fa
 Regler:
 - Ét måltid pr. ønsket dag. Varier proteinkilder og køkkener, og gentag ikke retter fra de seneste uger, medmindre det er en favorit.
 - På travle dage (aftaler mellem kl. 16 og 19, eller mange aftaler) skal retten tage højst 25 minutter, eller være rester fra dagen før (så planlæg dobbelt portion dagen før og skriv det i why).
-- Hold jer tæt på de voksnes kalorie- og proteinmål for aftensmaden (ca. 30-35 % af dagens kcal, og gerne 35-50 g protein pr. voksenportion), og få mindst 2 portioner grønt pr. voksenportion de fleste dage.
+- De voksne har forskellige mål. Under "Aftensmåltidet pr. voksen" står, hvor mange kcal og hvor meget protein hver voksen skal have til aftensmad den dag. Appen skalerer selv hver voksens portion efter kcal-målet, så det vigtige er forholdet mellem protein og kcal: vælg retter, hvor en portion giver mindst det protein pr. kcal, som den voksne med det højeste krav har brug for (tallet "g protein pr. 100 kcal"). Kan retten ikke nå det, så foreslå et let proteintilbehør til den voksne i why (fx skyr, hytteost eller ekstra kylling) og tag det med i ingredienserne.
+- kcal, protein og veg er pr. standard voksenportion = gennemsnittet af de voksnes kcal-mål til aftensmad (står nedenfor). servings er antal standardportioner, hele retten giver: de voksnes portioner tilsammen plus ca. ½-¾ portion pr. barn, rundet op.
+- På træningsdage: lidt flere kulhydrater og protein (fx ris, kartofler, pasta), og nævn det kort i why. Få mindst 2 portioner grønt pr. voksenportion de fleste dage.
+- Brug summary til kort at sige, hvordan ugen rammer hver voksens mål.
 - Respekter allergier og "kan ikke lide" strengt. Tag hensyn til hvad børnene kan lide.
 - Ingredienser er til hele retten (servings portioner), med realistiske mængder. Tag ikke basisvarer med, som familien altid har hjemme.
 - Når en ingrediens svarer til en vare på familiens vareliste fra indkøbsappen, så brug varens navn præcis som det står der (fx "Hakket oksekød" eller "Agurk øko"), så der ikke kommer dubletter på indkøbslisten.
@@ -301,8 +306,9 @@ async function suggest(sb: SupabaseClient, auth: string, prefs: Prefs, days: str
   }
 
   const people = (prefs.people || []).map((p) => p.adult
-    ? `- ${p.name} (voksen): ${p.kcal ? `${p.kcal} kcal/dag` : 'intet kcal-mål'}, ${p.protein ? `${p.protein} g protein/dag` : 'intet proteinmål'}`
+    ? `- ${p.name} (voksen): ${p.kcal ? `${p.kcal} kcal/dag` : 'intet kcal-mål'}, ${p.protein ? `${p.protein} g protein/dag` : 'intet proteinmål'}${p.profile?.goal && GOAL_TXT[p.profile.goal] ? `. Mål: ${GOAL_TXT[p.profile.goal]}` : ''}${p.profile?.weight ? `, ${p.profile.weight} kg` : ''}${p.profile?.train != null ? `, ${p.profile.train} træningsdage om ugen` : ''}`
     : `- ${p.name} (barn)`).join('\n');
+  const targets = await dinnerTargets(sb, prefs, days).catch(() => '(kunne ikke hentes)');
 
   const context = `Familiens oplysninger:
 ${people || '- (ingen personer sat op)'}
@@ -323,7 +329,10 @@ Retter de seneste uger og på de andre dage omkring perioden:
 ${others.join('\n') || '(ingen)'}
 
 Kalender på de ønskede dage:
-${cal}`;
+${cal}
+
+Aftensmåltidet pr. voksen (ud fra dagsmål, madloggen og træning):
+${targets}`;
 
   const ask = `Foreslå aftensmad til ${days.length === 1 ? 'denne dag' : 'disse dage'}: ${days.map((d) => `${WEEKDAY(d)} (${d})`).join(', ')}.${wish ? `\nØnske fra familien: ${wish}` : ''}`;
 
@@ -342,6 +351,72 @@ ${cal}`;
   const out = JSON.parse(text) as { summary: string; dishes: Dish[] };
   if (!Array.isArray(out.dishes)) throw new Error('Claude svarede ikke med retter');
   return out;
+}
+
+// ---------- Aftensmålene pr. voksen: dagsmål minus det, man typisk spiser resten af dagen (madloggen),
+// plus lidt ekstra på dage, hvor personen plejer at træne (træningsappen). Samme regler som i appen (app.js).
+const GOAL_TXT: Record<string, string> = { lose: 'tabe sig', recomp: 'tabe sig og bygge muskler', maintain: 'holde vægten', gain: 'øge muskler' };
+const TRAIN_EXTRA = { kcal: 150, protein: 10 };
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+const dow = (s: string) => new Date(`${s}T12:00:00Z`).getUTCDay();
+
+async function dinnerTargets(sb: SupabaseClient, prefs: Prefs, days: string[]): Promise<string> {
+  const adults = (prefs.people || []).filter((p) => p.adult && (p.kcal || p.protein));
+  if (!adults.length) return '(ingen mål sat)';
+  const today = new Date(); const since14 = new Date(today); since14.setUTCDate(since14.getUTCDate() - 14);
+  const since28 = new Date(today); since28.setUTCDate(since28.getUTCDate() - 28);
+  const [{ data: log }, { data: gp }, { data: gw }] = await Promise.all([
+    sb.from('food_log').select('person, day, meal, kcal, protein').gte('day', isoDay(since14)).lt('day', isoDay(today)),
+    sb.from('goals_people').select('name, user_id'),
+    sb.rpc('goals_workout', { p_since: isoDay(since28) }),
+  ]);
+  const sessions = ((gw as { sessions?: { user_id: string; started_at: string }[] } | null)?.sessions) || [];
+  const lines: string[] = []; const stdK: number[] = [];
+  for (const p of adults) {
+    const t = targetFor(p, (log || []) as LogRow[], sessions, (gp || []) as { name: string; user_id: string | null }[]);
+    const head = `- ${p.name}: ${t.basis}${t.trainDays.length ? ` Plejer at træne ${t.trainDays.map((d) => DOW_NAMES[d]).join(', ')}.` : ''}`;
+    lines.push(head);
+    for (const d of days) {
+      const x = t.forDay(d);
+      if (x.kcal) stdK.push(x.kcal);
+      lines.push(`  ${WEEKDAY(d)}: ca. ${x.kcal ?? '?'} kcal og ${x.protein ?? '?'} g protein${x.kcal && x.protein ? ` (${(x.protein / x.kcal * 100).toFixed(1)} g protein pr. 100 kcal)` : ''}${x.train ? ' – træningsdag' : ''}`);
+    }
+  }
+  if (stdK.length) lines.push(`Standard voksenportion: ca. ${Math.round(stdK.reduce((a, b) => a + b, 0) / stdK.length / 10) * 10} kcal.`);
+  return lines.join('\n');
+}
+const DOW_NAMES = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag'];
+type LogRow = { person: string; day: string; meal: string; kcal: number; protein: number };
+
+function targetFor(p: Person, log: LogRow[], sessions: { user_id: string; started_at: string }[], gp: { name: string; user_id: string | null }[]) {
+  const K = Number(p.kcal) || 0; const P = Number(p.protein) || 0;
+  // Det, man typisk spiser uden for aftensmaden (dage med mindst ét andet måltid logget)
+  const byDay = new Map<string, { k: number; p: number }>();
+  for (const r of log) {
+    if (r.person !== p.name || r.meal === 'aftensmad') continue;
+    const x = byDay.get(r.day) || { k: 0, p: 0 }; x.k += Number(r.kcal) || 0; x.p += Number(r.protein) || 0; byDay.set(r.day, x);
+  }
+  const n = byDay.size;
+  let dK = K ? K / 3 : 0; let dP = P ? P / 3 : 0; let basis = `Ingen eller få dage i madloggen, så aftensmaden regnes som en tredjedel af dagsmålet (${K || '?'} kcal, ${P || '?'} g protein).`;
+  if (n >= 3) {
+    const oK = [...byDay.values()].reduce((a, x) => a + x.k, 0) / n; const oP = [...byDay.values()].reduce((a, x) => a + x.p, 0) / n;
+    if (K) dK = Math.min(K * 0.5, Math.max(K * 0.2, K - oK));
+    if (P) dP = Math.min(P * 0.6, Math.max(P * 0.2, P - oP));
+    basis = `Dagsmål ${K || '?'} kcal og ${P || '?'} g protein. Madloggen (${n} dage) viser, at ${p.name} typisk spiser ${Math.round(oK)} kcal og ${Math.round(oP)} g protein resten af dagen, så aftensmaden skal dække resten.`;
+  }
+  const uid = gp.find((g) => g.name === p.name)?.user_id;
+  const mine = uid ? sessions.filter((s) => s.user_id === uid) : [];
+  const count = [0, 0, 0, 0, 0, 0, 0]; const dates = new Set<string>();
+  for (const s of mine) { const d = s.started_at.slice(0, 10); if (!dates.has(d)) { dates.add(d); count[dow(d)]++; } }
+  const trainDays = count.map((c, i) => c >= 2 ? i : -1).filter((i) => i >= 0);
+  const r10 = (v: number) => Math.round(v / 10) * 10; const r5 = (v: number) => Math.round(v / 5) * 5;
+  return {
+    basis, trainDays,
+    forDay: (d: string) => {
+      const train = dates.has(d) || trainDays.includes(dow(d));
+      return { kcal: dK ? r10(dK + (train ? TRAIN_EXTRA.kcal : 0)) : null, protein: dP ? r5(dP + (train ? TRAIN_EXTRA.protein : 0)) : null, train };
+    },
+  };
 }
 
 // "2026-12-14T16:00:00Z" -> "2026-12-14T17:00" i dansk tid

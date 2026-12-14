@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mad-v12';
+const CACHE_NAME = 'mad-v13';
 const SHELL_FILES = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL_FILES = [
   './passkey.js',
   './bronimo-settings.js',
   './bronimo-sheet.js',
+  './mad-maal.js',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js'
 ];
 

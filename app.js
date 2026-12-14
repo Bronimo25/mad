@@ -123,6 +123,7 @@ async function fn(body) {
 // ---------- Data ----------
 async function loadAll() {
   if (state.tab === 'log') loadLog().then(() => { if (state.tab === 'log') renderLog(); }).catch(() => {});
+  loadTargetData().then(() => { if (state.tab === 'log' || state.tab === 'week') render(); }).catch(() => {});
   const from = iso(addDays(state.week, -35)), to = iso(addDays(state.week, 21));
   const [prefs, recipes, plan, lists] = await Promise.all([
     sb.from('meal_prefs').select('data').eq('id', 1).maybeSingle(),
@@ -173,8 +174,10 @@ function nutritionCard(days) {
   const veg = rs.reduce((a, r) => a + (Number(r.veg) || 0), 0);
   const ad = adults().filter((p) => p.kcal || p.protein);
   // Aftensmaden bør dække ca. en tredjedel af dagens mål
-  const goalK = ad.filter((p) => p.kcal).length ? ad.filter((p) => p.kcal).reduce((a, p) => a + Number(p.kcal), 0) / ad.filter((p) => p.kcal).length / 3 : null;
-  const goalP = ad.filter((p) => p.protein).length ? ad.filter((p) => p.protein).reduce((a, p) => a + Number(p.protein), 0) / ad.filter((p) => p.protein).length / 3 : null;
+  // Aftensmålet pr. voksen (madlog + træning), i snit over ugen og de voksne
+  const dts = ad.flatMap((p) => days.map((d) => targetInfo(p.name).dinner(d)));
+  const avgT = (k) => { const v = dts.map((x) => x[k]).filter((x) => x > 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const goalK = avgT('kcal'); const goalP = avgT('protein');
   const bar = (v, g) => { if (!v || !g) return ''; const pct = Math.min(100, (v / g) * 100); return `<div class="bar"><i class="${pct < 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>`; };
   return `<div class="card pad">
     <div class="stats">
@@ -186,7 +189,7 @@ function nutritionCard(days) {
     ${goalK || goalP ? `<div style="margin-top:.6rem">
       ${goalP ? `<div class="goalrow"><span>Protein pr. voksenportion</span><span>${prot ? num(prot) : '–'} / ${num(goalP)} g</span></div>${bar(prot, goalP)}` : ''}
       ${goalK ? `<div class="goalrow"><span>Kcal pr. voksenportion</span><span>${kcal ? num(kcal) : '–'} / ${num(goalK)}</span></div>${bar(kcal, goalK)}` : ''}
-      <div class="muted small">Mål for aftensmad = ca. en tredjedel af de voksnes dagsmål.</div></div>`
+      <div class="muted small">Aftensmål = dagsmålet minus det, I typisk spiser resten af dagen (madloggen), ellers en tredjedel. Træningsdage giver lidt mere. Portionerne pr. voksen står ved hver ret.</div></div>`
       : '<div class="muted small" style="margin-top:.5rem">Sæt jeres kcal- og proteinmål under Familie for at se ugen mod målene.</div>'}
   </div>`;
 }
@@ -205,12 +208,14 @@ function renderWeek() {
     if (r && r.minutes && r.minutes <= 25) tags.push(`<span class="tag t-busy">${r.minutes} min</span>`);
     if (r && (r.tags || []).some((t) => /børn/i.test(t))) tags.push('<span class="tag t-kid">Børnefavorit</span>');
     const meta = r ? [r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : '', r.veg ? `${num(r.veg, 1)} grønt` : ''].filter(Boolean).join(' · ') : '';
+    const por = r ? adults().map((a) => { const x = portionFor(a.name, d, r); return x ? `${esc(a.name)} ${fmtPortion(x)}${targetInfo(a.name).isTrain(d) ? ' 💪' : ''}` : ''; }).filter(Boolean).join(' · ') : '';
     return `<div class="day${d === today ? ' today' : ''}${d < today ? ' past' : ''}">
       <div class="dl">${DAY_NAMES[dt.getDay()]}<b>${dt.getDate()}</b></div>
       <div class="em">${r ? esc(r.emoji) : '·'}</div>
       <button class="dmain" data-open="${d}" type="button">
         <div class="dish${r ? '' : ' empty'}">${r ? esc(r.name) : 'Ikke planlagt'}</div>
         ${r || p ? `<div class="meta">${tags.join('')}${esc(meta)}</div>` : ''}
+        ${por ? `<div class="meta por">🍽️ Portioner: ${por}</div>` : ''}
       </button>
       <button class="swap" data-swap="${d}" type="button" aria-label="Byt ret">⟳</button>
     </div>`;
@@ -321,6 +326,7 @@ function openRecipe(id, day) {
         <div class="stat"><b class="num">${r.veg != null ? num(r.veg, 1) : '–'}</b><span>grønt</span></div>
         <div class="stat"><b class="num">${r.minutes ? `${r.minutes}` : '–'}</b><span>minutter</span></div>
       </div></div>
+      ${portionCard(r, day)}
       <div class="section-label">Ingredienser <span class="r stepper"><button id="sMinus" type="button">−</button>${servings} pers.<button id="sPlus" type="button">+</button></span></div>
       <div class="card pad" style="padding-top:.3rem;padding-bottom:.3rem">${(r.ingredients || []).map((i) => {
         const home = isPantry(i.name, pantry);
@@ -722,7 +728,18 @@ function logPerson() {
   const mine = names.find((n) => String(state.me || '').toLowerCase().includes(n.toLowerCase()));
   return mine || names[0] || '';
 }
-const goalsFor = (name) => { const a = adults().find((x) => x.name === name) || {}; return { kcal: Number(a.kcal) || 0, protein: Number(a.protein) || 0 }; };
+const goalsFor = (name, day) => targetInfo(name).day(day || state.logDay || todayIso());
+
+// ---------- Mål pr. måltid, aftensportion og forslag: fælles fil mad-maal.js (samme som dashboardet) ----------
+const mctx = () => ({ people: state.prefs.people || [], data: state.tdata, plan: state.plan, recipes: state.recipes });
+const TRAIN_EXTRA = MadMaal.TRAIN_EXTRA;
+const targetInfo = (name) => MadMaal.target(mctx(), name);
+const portionFor = (name, day, r) => MadMaal.portion(mctx(), name, day, r);
+const fmtPortion = MadMaal.fmtPortion;
+const mealIdeas = (name, meal, need) => MadMaal.ideas(mctx(), name, meal, need);
+const dayPlan = (name, day, log) => MadMaal.dayPlan(mctx(), name, day, log);
+async function loadTargetData() { state.tdata = await MadMaal.load(sb); }
+
 const kidFor = (name) => state.kids.find((k) => k.name.toLowerCase() === String(name).toLowerCase());
 
 async function loadLog() {
@@ -803,6 +820,7 @@ function renderLog() {
       ${bar('Grønt', t.veg, 3, 'portioner', false)}
       ${!g.kcal && !g.protein ? '<div class="muted small">Sæt dine mål under Familie.</div>' : ''}
     </div>
+    ${g.kcal || g.protein ? dayPlanCard(person, day) : ''}
     ${habits ? `<div class="section-label">Sunde vaner</div><div class="habits">${habits}</div>` : ''}
     <div class="section-label">Hvad har du spist?</div>
     <div class="card pad addlog">
@@ -814,10 +832,11 @@ function renderLog() {
         ${speech ? '<button class="btn soft icon" id="logMic" type="button" title="Sig det">🎤</button>' : ''}
         <button class="btn" id="logGo" type="button">Log</button>
       </div>
-      ${dinner && !hasDinner ? `<button class="btn ghost" id="logDinner" type="button">${esc(dinner.emoji)} Aftensmad fra madplanen: ${esc(dinner.name)}${dinner.kcal ? ` (${num(dinner.kcal)} kcal)` : ''}</button>` : ''}
+      ${dinner && !hasDinner ? `<button class="btn ghost" id="logDinner" type="button">${esc(dinner.emoji)} Aftensmad fra madplanen: ${esc(dinner.name)}${dinner.kcal ? ` (${num(Math.round(dinner.kcal * (portionFor(person, day, dinner) || 1)))} kcal)` : ''}</button>` : ''}
       <div class="muted small">Claude skønner kcal, protein og grønt. Bagefter kan du rette antal og gram eller fjerne linjer.</div>
     </div>
     ${groups || '<div class="muted small" style="text-align:center">Intet logget endnu.</div>'}
+    ${g.kcal || g.protein ? weekCard(person) : ''}
   `;
   const v = $('view');
   v.querySelectorAll('[data-person]').forEach((b) => b.onclick = () => { state.logPerson = b.dataset.person; ls.set('mad-log-person', state.logPerson); reloadLog(); });
@@ -833,6 +852,8 @@ function renderLog() {
   if ($('logMic')) $('logMic').onclick = () => listen($('logMic'));
   $('logGo').onclick = () => submitLog(sel);
   if ($('logDinner')) $('logDinner').onclick = () => logDinner(dinner);
+  v.querySelectorAll('[data-idea]').forEach((b) => b.onclick = () => logIdea(b.dataset.idea));
+  v.querySelectorAll('[data-plan-dinner]').forEach((b) => b.onclick = () => logDinner(dinner));
   v.querySelectorAll('[data-entry]').forEach((b) => b.onclick = () => openEntry(b.dataset.entry));
   v.querySelectorAll('[data-habit-task]').forEach((b) => b.onclick = () => toggleHabit(b.dataset.habitTask));
 }
@@ -884,9 +905,11 @@ async function submitLog(meal) {
 
 async function logDinner(r) {
   const n = Number(r.servings) || 4;
-  const row = { person: logPerson(), day: state.logDay || todayIso(), meal: 'aftensmad', title: r.name, emoji: r.emoji || '🍽️',
-    kcal: Math.round(Number(r.kcal) || 0), protein: Math.round(Number(r.protein) || 0), veg: Number(r.veg) || 0, items: [], source: 'madplan',
-    note: `1 voksenportion af ${n}`, created_by: state.me };
+  const day = state.logDay || todayIso();
+  const f = portionFor(logPerson(), day, r) || 1;
+  const row = { person: logPerson(), day, meal: 'aftensmad', title: r.name, emoji: r.emoji || '🍽️',
+    kcal: Math.round((Number(r.kcal) || 0) * f), protein: Math.round((Number(r.protein) || 0) * f), veg: halfUp((Number(r.veg) || 0) * f), items: [], source: 'madplan',
+    note: `${fmtPortion(f)} voksenportion af ${n}`, created_by: state.me };
   const { data, error } = await sb.from('food_log').insert(row).select('*').single();
   if (error) return toast(`Kunne ikke logge: ${error.message}`, 5000);
   state.log.push(data); await autoHabits(); renderLog();
@@ -1155,3 +1178,93 @@ if (!window.supabase || typeof window.supabase.createClient !== 'function') {
 }
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------- Visning: dagens plan i madloggen og portioner ved retten ----------
+function dayPlanCard(person, day) {
+  const dp = dayPlan(person, day, state.log);
+  const today = todayIso(); const isToday = day === today; const h = new Date().getHours();
+  const t = totals(state.log);
+  const leftK = Math.round(dp.g.kcal - t.kcal); const leftP = Math.round(dp.g.protein - t.protein);
+  const cur = MEALS.findIndex(([k]) => k === mealNow());
+  const rows = dp.meals.map((m, i) => {
+    const pct = (v, g) => (g ? Math.min(100, Math.round((v / g) * 100)) : 0);
+    if (m.logged) {
+      const ok = m.plan.protein ? m.got.protein >= m.plan.protein * 0.8 : true;
+      return `<div class="dp-row done"><div class="dp-h"><span>${m.label}</span><small class="num">${num(m.got.kcal)} kcal · ${num(m.got.protein)} g ${ok ? '✓' : `<span class="warn-t">(mål ${num(m.plan.protein)} g)</span>`}</small></div></div>`;
+    }
+    if (m.fixed) {
+      return `<div class="dp-row"><div class="dp-h"><span>${m.label}</span><small class="num">${num(m.fixed.kcal)} kcal · ${num(m.fixed.protein)} g</small></div>
+        <button class="idea plan" data-plan-dinner type="button"><span>${esc(dp.recipe.emoji)}</span><span class="it"><b>${esc(dp.recipe.name)}</b><small>Madplanen · spis ${fmtPortion(dp.portion)} ${dp.portion > 1 ? 'portioner' : 'portion'}</small></span><span class="add">+</span></button></div>`;
+    }
+    const tg = m.target; const passed = isToday && i < cur && m.key !== 'snack';
+    const ideas = mealIdeas(person, m.key, tg);
+    const next = isToday && (i === cur || (i > cur && !dp.meals.slice(cur, i).some((x) => !x.logged && !x.fixed && x.key !== 'snack')));
+    return `<div class="dp-row${next ? ' next' : ''}${passed ? ' passed' : ''}"><div class="dp-h"><span>${m.label}${next ? ' <i class="nx">næste</i>' : ''}</span><small class="num">ca. ${num(tg.kcal)} kcal · ${num(tg.protein)} g protein</small></div>
+      ${passed ? '' : `<div class="ideas">${ideas.map((x) => `<button class="idea" data-idea="${esc(JSON.stringify({ meal: m.key, title: x.title, emoji: x.emoji, kcal: x.kcal, protein: x.protein, veg: x.veg || 0, items: x.items || [] }))}" type="button"><span>${esc(x.emoji)}</span><span class="it"><b>${esc(x.title)}</b><small>${num(x.kcal)} kcal · ${num(x.protein)} g${x.fav ? ' · din favorit' : ''}</small></span><span class="add">+</span></button>`).join('')}</div>`}
+    </div>`;
+  }).join('');
+  const tips = [];
+  if (dp.g.train) tips.push(`💪 <b>Træningsdag</b>: +${TRAIN_EXTRA.kcal} kcal og +${TRAIN_EXTRA.protein} g protein er lagt på. Spis et måltid med kulhydrat og lidt protein 1-3 timer før, og få 20-40 g protein inden for et par timer efter.`);
+  if (isToday && h >= 20 && leftP > 15) tips.push(`🌙 Du mangler ${num(leftP)} g protein. En let proteinsnack som skyr eller hytteost klarer det uden mange kcal.`);
+  else if (isToday && h >= 20 && leftK < 0) tips.push('🌙 Dagens kcal er brugt. Er du sulten, så vælg te, grønt eller en lille portion skyr.');
+  const lowP = dp.meals.filter((m) => m.logged && m.key !== 'snack' && m.got.protein < 20);
+  if (lowP.length && dp.g.protein) tips.push(`🥚 ${((t) => t[0].toUpperCase() + t.slice(1))(lowP.map((m) => m.label.replace(/^\S+\s/, '').toLowerCase()).join(' og '))} havde under 20 g protein. Kroppen udnytter protein bedst, når det fordeles jævnt med 25-40 g pr. måltid.`);
+  if (dp.ti.other) tips.push(`📊 Ud fra madloggen (${dp.ti.other.days} dage) spiser du typisk ${num(dp.ti.other.k)} kcal og ${num(dp.ti.other.p)} g protein før aftensmaden.`);
+  return `<div class="section-label">Dagens plan <span class="r">${leftK >= 0 ? `mangler ${num(leftK)} kcal` : `${num(-leftK)} kcal over`} · ${leftP > 0 ? `${num(leftP)} g protein` : 'protein nået ✓'}</span></div>
+    <div class="card pad dayplan">${rows}
+      ${tips.map((x) => `<div class="dp-tip">${x}</div>`).join('')}
+      <div class="muted small">Tryk + for at logge et forslag. Målene pr. måltid er vejledende og fordeles igen, når du logger.</div>
+    </div>`;
+}
+
+async function logIdea(json) {
+  let x; try { x = JSON.parse(json); } catch { return; }
+  const row = { person: logPerson(), day: state.logDay || todayIso(), meal: x.meal, title: x.title, emoji: x.emoji || '🍽️',
+    kcal: Math.round(x.kcal) || 0, protein: Math.round(x.protein) || 0, veg: Number(x.veg) || 0, items: Array.isArray(x.items) ? x.items : [], source: 'tekst', created_by: state.me };
+  const { data, error } = await sb.from('food_log').insert(row).select('*').single();
+  if (error) return toast(`Kunne ikke logge: ${error.message}`, 5000);
+  state.log.push(data); await autoHabits(); renderLog();
+  toast(`${x.title} er logget`, 5000, { label: 'Fortryd', run: async () => {
+    const { error: e2 } = await sb.from('food_log').delete().eq('id', data.id);
+    if (e2) return toast(`Kunne ikke fortryde: ${e2.message}`, 5000);
+    state.log = state.log.filter((r) => r.id !== data.id); renderLog();
+  } });
+}
+
+function portionCard(r, day) {
+  const d = day || todayIso();
+  const rows = adults().map((a) => {
+    const p = portionFor(a.name, d, r); if (!p) return '';
+    const t = targetInfo(a.name).dinner(d);
+    const k = Math.round(p * r.kcal); const pr = Math.round(p * (Number(r.protein) || 0));
+    const short = t.protein && pr < t.protein - 5;
+    return `<div class="por-row"><b>${esc(a.name)}${t.train ? ' 💪' : ''}</b><span class="num">${fmtPortion(p)} ${p > 1 ? 'portioner' : 'portion'}</span><small class="num">${num(k)} kcal · ${num(pr)} g protein${short ? ` <span class="warn-t">· mangler ${num(t.protein - pr)} g, tag fx skyr til</span>` : ''}</small></div>`;
+  }).filter(Boolean).join('');
+  return rows ? `<div class="section-label">Portion pr. voksen <span class="r">efter jeres mål</span></div><div class="card pad">${rows}</div>` : '';
+}
+
+// Ugens fremgang: de sidste 7 dage før i dag
+function weekCard(person) {
+  const td = state.tdata; if (!td) return '';
+  const ti = targetInfo(person); const today = todayIso();
+  const days = Array.from({ length: 7 }, (_, i) => iso(addDays(fromIso(today), -7 + i)));
+  const stats = days.map((d) => {
+    const rows = td.log.filter((r) => r.person === person && r.day === d); if (!rows.length) return null;
+    const t = totals(rows); const g = ti.day(d);
+    return { d, t, g, protOk: g.protein ? t.protein >= g.protein * 0.9 : false, kcalOk: g.kcal ? Math.abs(t.kcal - g.kcal) <= g.kcal * 0.1 : false };
+  });
+  const got = stats.filter(Boolean); if (!got.length) return '';
+  const avgK = got.reduce((a, x) => a + x.t.kcal, 0) / got.length; const avgP = got.reduce((a, x) => a + x.t.protein, 0) / got.length;
+  const dots = stats.map((x, i) => `<span class="wd${x ? (x.protOk && x.kcalOk ? ' ok' : x.protOk || x.kcalOk ? ' half' : ' miss') : ''}" title="${days[i]}">${DAY_NAMES[fromIso(days[i]).getDay()][0]}</span>`).join('');
+  return `<div class="section-label">Ugens fremgang <span class="r">sidste 7 dage</span></div>
+    <div class="card pad wk-prog">
+      <div class="wdots">${dots}</div>
+      <div class="stats">
+        <div class="stat"><b class="num">${got.length}/7</b><span>dage logget</span></div>
+        <div class="stat"><b class="num">${num(avgK)}</b><span>kcal snit${ti.K ? ` / ${num(ti.K)}` : ''}</span></div>
+        <div class="stat"><b class="num">${num(avgP)} g</b><span>protein snit${ti.P ? ` / ${num(ti.P)}` : ''}</span></div>
+        <div class="stat"><b class="num">${got.filter((x) => x.protOk).length}</b><span>dage protein nået</span></div>
+      </div>
+      <div class="muted small">Grøn: kcal inden for 10 % og protein nået. Gul: én af dem. Rød: ingen. Grå: intet logget.</div>
+    </div>`;
+}
