@@ -535,7 +535,11 @@ function renderFamily() {
     <div class="card pad" id="baseSettings"></div>
     <div class="muted small" style="text-align:center;margin-top:.6rem">Logget ind som ${esc(state.me)}</div>
   `;
-  const bindPeople = () => $('people').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { b.closest('.person').remove(); });
+  const bindPeople = () => {
+    $('people').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { b.closest('.person').remove(); });
+    $('people').querySelectorAll('[data-calc]').forEach((b) => b.onclick = () => openCalc(b.closest('.person')));
+    $('people').querySelectorAll('[data-k="adult"]').forEach((c) => c.addEventListener('change', () => c.closest('.person').querySelector('[data-calc]').classList.toggle('hidden', !c.checked)));
+  };
   bindPeople();
   $('addPerson').onclick = () => { $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now())); bindPeople(); };
   // Luk = gem (fælles regel): hver ændring gemmes kort efter, med Fortryd i 5 sekunder
@@ -546,14 +550,18 @@ function renderFamily() {
 }
 
 function personRow(x, i) {
-  return `<div class="person" data-i="${i}">
+  return `<div class="person" data-i="${i}" data-profile="${esc(JSON.stringify(x.profile || null))}">
     <input class="input" data-k="name" value="${esc(x.name || '')}" placeholder="Navn">
     <label style="justify-content:center"><input type="checkbox" data-k="adult"${x.adult ? ' checked' : ''} aria-label="Voksen"></label>
     <input class="input" data-k="kcal" type="number" inputmode="numeric" min="0" max="6000" value="${esc(x.kcal ?? '')}" placeholder="–">
     <input class="input" data-k="protein" type="number" inputmode="numeric" min="0" max="400" value="${esc(x.protein ?? '')}" placeholder="–">
     <button class="link-btn danger" data-del type="button" aria-label="Fjern">✕</button>
+    <button class="calc-btn${x.adult ? '' : ' hidden'}" data-calc type="button">${calcLabel(x.profile)}</button>
   </div>`;
 }
+const calcLabel = (pr) => calcGoals(pr)
+  ? `<span>🧮 ${GOALS[pr.goal].label} · ${num(pr.weight, 1)} kg · ${pr.train} træningsdage</span><span class="r">Ret ›</span>`
+  : '<span>🧮 Beregn mål ud fra alder, vægt og ønske</span><span class="r">›</span>';
 
 let famTimer = null;
 async function saveFamily() {
@@ -562,7 +570,8 @@ async function saveFamily() {
   const people = [...document.querySelectorAll('#people .person')].map((row) => {
     const v = (k) => row.querySelector(`[data-k="${k}"]`);
     const n = (k) => { const x = v(k).value.trim(); return x === '' ? null : Math.round(Number(x)); };
-    return { name: v('name').value.trim(), adult: v('adult').checked, kcal: n('kcal'), protein: n('protein') };
+    let profile = null; try { profile = JSON.parse(row.dataset.profile || 'null'); } catch { /* tom */ }
+    return { name: v('name').value.trim(), adult: v('adult').checked, kcal: n('kcal'), protein: n('protein'), ...(profile ? { profile } : {}) };
   }).filter((x) => x.name);
   const data = {
     ...state.prefs,
@@ -587,6 +596,112 @@ async function saveFamily() {
     try { await syncHabits(prev); } catch {}
     if (state.tab === 'family') render();
   });
+}
+
+// ---------- Beregn kcal- og proteinmål (vejledende) ----------
+// Hvilestofskifte: Mifflin-St Jeor. Forbrug = hvilestofskifte × aktivitetsfaktor.
+// Aktivitetsfaktor: 1,2 + 0,075 pr. træningsdag (0 dage = 1,2, 4 dage = 1,5, 7 dage = 1,725) + hverdagens bevægelse.
+const GOALS = {
+  lose: { label: 'Tabe mig', kcal: -500, prot: 1.6, range: '1,4-1,8', note: 'ca. ½ kg om ugen' },
+  recomp: { label: 'Tabe mig og bygge muskler', kcal: -350, prot: 2.0, range: '1,8-2,2', note: 'mindre underskud, så musklerne kan følge med' },
+  maintain: { label: 'Holde vægten', kcal: 0, prot: 1.4, range: '1,2-1,6', note: 'spis det, du forbruger' },
+  gain: { label: 'Øge muskler', kcal: 250, prot: 1.8, range: '1,6-2,2', note: 'lille overskud giver mest muskel og mindst fedt' },
+};
+const DAILY = [['sit', 'Mest siddende', 0], ['mix', 'Går en del', 0.1], ['active', 'Fysisk arbejde', 0.2]];
+const roundTo = (n, step) => Math.round(n / step) * step;
+const dec = (n, d = 2) => Number(n).toLocaleString('da-DK', { minimumFractionDigits: d, maximumFractionDigits: d });
+const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : '±'}${num(Math.abs(n))}`;
+
+function calcGoals(pr) {
+  if (!pr || !GOALS[pr.goal] || !(pr.age > 0 && pr.height > 0 && pr.weight > 0)) return null;
+  const bmr = 10 * pr.weight + 6.25 * pr.height - 5 * pr.age + (pr.sex === 'm' ? 5 : -161);
+  const daily = (DAILY.find((d) => d[0] === pr.daily) || DAILY[0])[2];
+  const factor = 1.2 + 0.075 * (Number(pr.train) || 0) + daily;
+  const tdee = bmr * factor;
+  const g = GOALS[pr.goal];
+  const floor = pr.sex === 'm' ? 1500 : 1200; // bunden i appen, uanset regnestykket
+  const kcal = Math.max(floor, roundTo(tdee + g.kcal, 50));
+  const protein = roundTo(pr.weight * g.prot, 5);
+  return { bmr, factor, daily, tdee, kcal, protein, floor, floored: tdee + g.kcal < floor, g };
+}
+
+function openCalc(row) {
+  const name = row.querySelector('[data-k="name"]').value.trim() || 'personen';
+  let saved = null; try { saved = JSON.parse(row.dataset.profile || 'null'); } catch { /* tom */ }
+  const pr = { sex: 'm', age: '', height: '', weight: '', train: 3, daily: 'sit', goal: 'maintain', ...(saved || {}) };
+  // Justering i forhold til beregningen gemmes, så den følger med, når vægten ændres
+  let adjK = Number(saved?.adjK) || 0; let adjP = Number(saved?.adjP) || 0;
+  const field = (k, label, unit, max) => `<label class="field"><span>${label}</span><div class="unit-in"><input class="input" data-p="${k}" type="number" inputmode="decimal" min="0" max="${max}" value="${esc(pr[k])}"><i>${unit}</i></div></label>`;
+  openSheet(`<div id="calcSheet">
+    <div class="sheet-head"><h2>Mål for ${esc(name)}</h2><button class="link-btn" data-close type="button" aria-label="Luk">✕</button></div>
+    <div class="muted small" style="margin:.1rem 0 .5rem">Udfyld, så regner appen et dagligt kcal- og proteinmål ud. Du kan rette resultatet bagefter.</div>
+    <div class="chips" data-group="sex">${[['m', 'Mand'], ['k', 'Kvinde']].map(([k, l]) => `<button class="chip${pr.sex === k ? ' on' : ''}" data-v="${k}" type="button">${l}</button>`).join('')}</div>
+    <div class="calc-grid">${field('age', 'Alder', 'år', 110)}${field('height', 'Højde', 'cm', 250)}${field('weight', 'Vægt', 'kg', 300)}</div>
+    <div class="field"><span>Træningsdage om ugen</span>
+      <div class="chips daygrid" data-group="train">${[0, 1, 2, 3, 4, 5, 6, 7].map((d) => `<button class="chip${Number(pr.train) === d ? ' on' : ''}" data-v="${d}" type="button">${d}</button>`).join('')}</div></div>
+    <div class="field"><span>I hverdagen</span>
+      <div class="chips" data-group="daily">${DAILY.map(([k, l]) => `<button class="chip${pr.daily === k ? ' on' : ''}" data-v="${k}" type="button">${l}</button>`).join('')}</div></div>
+    <div class="field"><span>Hvad vil du opnå?</span>
+      <div class="goal-opts" data-group="goal">${Object.entries(GOALS).map(([k, g]) => `<button class="goal-opt${pr.goal === k ? ' on' : ''}" data-v="${k}" type="button"><b>${g.label}</b><small>${signed(g.kcal)} kcal · ${g.range} g protein/kg</small></button>`).join('')}</div></div>
+    <div id="calcOut"></div>
+    <div class="muted small ehint">Lukker du arket, gemmes målene på ${esc(name)}.</div></div>`, () => save());
+
+  let howOpen = false;
+  const out = () => {
+    const d = $('calcOut').querySelector('details'); if (d) howOpen = d.open;
+    const r = calcGoals(pr);
+    if (!r) { $('calcOut').innerHTML = '<div class="calc-res muted small">Udfyld alder, højde og vægt for at se målet.</div>'; return; }
+    const kcal = r.kcal + adjK; const prot = Math.max(0, r.protein + adjP);
+    const adj = (v, u) => v ? `<small class="adj">${signed(v)} ${u} rettet · <button class="link-btn" data-reset="${u}" type="button">nulstil</button></small>` : '<small class="adj">beregnet</small>';
+    $('calcOut').innerHTML = `<div class="calc-res">
+      <div class="calc-big">
+        <div><span>Kcal om dagen</span><div class="cstep"><button data-adj="k-" type="button" aria-label="Mindre">−</button><b class="num">${num(kcal)}</b><button data-adj="k+" type="button" aria-label="Mere">+</button></div>${adj(adjK, 'kcal')}</div>
+        <div><span>Protein om dagen</span><div class="cstep"><button data-adj="p-" type="button" aria-label="Mindre">−</button><b class="num">${num(prot)} g</b><button data-adj="p+" type="button" aria-label="Mere">+</button></div>${adj(adjP, 'g')}</div>
+      </div>
+      <details class="calc-how"${howOpen ? ' open' : ''}><summary>Sådan er det regnet</summary>
+        <div class="how-row"><span>Hvilestofskifte (Mifflin-St Jeor)</span><b class="num">${num(roundTo(r.bmr, 1))} kcal</b></div>
+        <div class="how-sub">10 × ${num(pr.weight, 1)} kg + 6,25 × ${num(pr.height)} cm − 5 × ${num(pr.age)} år ${pr.sex === 'm' ? '+ 5' : '− 161'}</div>
+        <div class="how-row"><span>× Aktivitetsfaktor</span><b class="num">${dec(r.factor)}</b></div>
+        <div class="how-sub">1,20 + 0,075 × ${num(pr.train)} træningsdage${r.daily ? ` + ${dec(r.daily)} for hverdagen` : ''}</div>
+        <div class="how-row"><span>= Forbrug (holde vægten)</span><b class="num">${num(roundTo(r.tdee, 10))} kcal</b></div>
+        <div class="how-row"><span>${r.g.kcal < 0 ? 'Underskud' : r.g.kcal > 0 ? 'Overskud' : 'Ingen justering'}: ${r.g.note}</span><b class="num">${signed(r.g.kcal)} kcal</b></div>
+        ${r.floored ? `<div class="how-sub">Sat op til ${num(r.floor)} kcal, som er appens bund.</div>` : ''}
+        <div class="how-row"><span>Protein: ${num(pr.weight, 1)} kg × ${dec(r.g.prot, 1)} g/kg</span><b class="num">${num(r.protein)} g</b></div>
+        <div class="how-sub">Spænd for målet: ${r.g.range} g pr. kg. Afrundet til nærmeste 50 kcal og 5 g.</div>
+      </details>
+      <div class="calc-note">Vejledende tal ud fra almindelige formler, ikke en lægefaglig vurdering. Følg vægten et par uger og ret med − og +.</div>
+    </div>`;
+  };
+  const box = $('calcSheet');
+  box.onclick = (e) => {
+    if (e.target.closest('[data-close]')) return closeSheet();
+    const rs = e.target.closest('[data-reset]');
+    if (rs) { if (rs.dataset.reset === 'g') adjP = 0; else adjK = 0; return out(); }
+    const a = e.target.closest('[data-adj]');
+    if (a) { const t = a.dataset.adj; if (t[0] === 'k') adjK += t[1] === '+' ? 50 : -50; else adjP += t[1] === '+' ? 5 : -5; return out(); }
+    const b = e.target.closest('[data-group] [data-v]'); if (!b) return;
+    const grp = b.closest('[data-group]'); const k = grp.dataset.group;
+    pr[k] = k === 'train' ? Number(b.dataset.v) : b.dataset.v;
+    grp.querySelectorAll('[data-v]').forEach((x) => x.classList.toggle('on', x === b));
+    out();
+  };
+  box.oninput = (e) => { const k = e.target.dataset.p; if (!k) return; const v = parseFloat(String(e.target.value).replace(',', '.')); pr[k] = Number.isFinite(v) && v > 0 ? v : ''; out(); };
+  out();
+
+  function save() {
+    const keep = { sex: pr.sex, age: pr.age, height: pr.height, weight: pr.weight, train: pr.train, daily: pr.daily, goal: pr.goal };
+    const r = calcGoals(keep);
+    const profile = r ? { ...keep, adjK, adjP } : keep;
+    if (JSON.stringify(profile) === JSON.stringify(saved)) return; // intet ændret
+    if (!r && !saved && !keep.age && !keep.height && !keep.weight) return; // åbnet og lukket uden at taste noget
+    row.dataset.profile = JSON.stringify(profile);
+    if (r) {
+      row.querySelector('[data-k="kcal"]').value = r.kcal + adjK;
+      row.querySelector('[data-k="protein"]').value = Math.max(0, r.protein + adjP);
+    }
+    row.querySelector('[data-calc]').innerHTML = calcLabel(keep);
+    saveFamily();
+  }
 }
 
 // ---------- Madlog (kun voksne) og sunde vaner ----------
