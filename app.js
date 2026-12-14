@@ -323,7 +323,7 @@ async function removeDay(day) {
   try { await fn({ action: 'clear', day }); await loadAll(); render(); }
   catch (e) { busy(false); return toast(`Det gik galt: ${e.message}`, 5000); }
   busy(false);
-  toast(`${r ? r.name : 'Retten'} er fjernet fra ${fmtDay(day)}`, 5000, { label: 'Fortryd', run: async () => {
+  toast('Fjernet fra madplanen', 5000, { label: 'Fortryd', run: async () => {
     busy(true, 'Lægger retten tilbage…', '');
     try {
       await fn({ action: 'set', day, recipe_id: old.recipe_id });
