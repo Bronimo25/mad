@@ -173,23 +173,27 @@ function nutritionCard(days) {
   const kcal = avg('kcal'), prot = avg('protein');
   const veg = rs.reduce((a, r) => a + (Number(r.veg) || 0), 0);
   const ad = adults().filter((p) => p.kcal || p.protein);
-  // Aftensmaden bør dække ca. en tredjedel af dagens mål
-  // Aftensmålet pr. voksen (madlog + træning), i snit over ugen og de voksne
-  const dts = ad.flatMap((p) => days.map((d) => targetInfo(p.name).dinner(d)));
-  const avgT = (k) => { const v = dts.map((x) => x[k]).filter((x) => x > 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-  const goalK = avgT('kcal'); const goalP = avgT('protein');
+  // Pr. voksen: portion × ret mod aftensmålet (madlog + træning), i snit over ugens retter
+  const per = ad.map((p) => {
+    const xs = days.filter((d) => { const pl = state.plan.get(d); return pl && state.recipes.get(pl.recipe_id); }).map((d) => {
+      const r = state.recipes.get(state.plan.get(d).recipe_id); const f = portionFor(p.name, d, r) || 1; const t = targetInfo(p.name).dinner(d);
+      return { k: f * (Number(r.kcal) || 0), p: f * (Number(r.protein) || 0), gk: t.kcal, gp: t.protein };
+    });
+    if (!xs.length) return null;
+    const m = (k) => xs.reduce((a, x) => a + x[k], 0) / xs.length;
+    return { name: p.name, k: m('k'), p: m('p'), gk: m('gk'), gp: m('gp') };
+  }).filter(Boolean);
   const bar = (v, g) => { if (!v || !g) return ''; const pct = Math.min(100, (v / g) * 100); return `<div class="bar"><i class="${pct < 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>`; };
   return `<div class="card pad">
     <div class="stats">
-      <div class="stat"><b class="num">${kcal ? num(kcal) : '–'}</b><span>kcal snit</span></div>
-      <div class="stat"><b class="num">${prot ? `${num(prot)} g` : '–'}</b><span>protein snit</span></div>
+      <div class="stat"><b class="num">${kcal ? num(kcal) : '–'}</b><span>kcal pr. portion</span></div>
+      <div class="stat"><b class="num">${prot ? `${num(prot)} g` : '–'}</b><span>protein pr. portion</span></div>
       <div class="stat"><b class="num">${num(veg, 1)}</b><span>grønt i alt</span></div>
       <div class="stat"><b class="num">${rs.length}</b><span>retter</span></div>
     </div>
-    ${goalK || goalP ? `<div style="margin-top:.6rem">
-      ${goalP ? `<div class="goalrow"><span>Protein pr. voksenportion</span><span>${prot ? num(prot) : '–'} / ${num(goalP)} g</span></div>${bar(prot, goalP)}` : ''}
-      ${goalK ? `<div class="goalrow"><span>Kcal pr. voksenportion</span><span>${kcal ? num(kcal) : '–'} / ${num(goalK)}</span></div>${bar(kcal, goalK)}` : ''}
-      <div class="muted small">Aftensmål = dagsmålet minus det, I typisk spiser resten af dagen (madloggen), ellers en tredjedel. Træningsdage giver lidt mere. Portionerne pr. voksen står ved hver ret.</div></div>`
+    ${per.length ? `<div style="margin-top:.6rem">
+      ${per.map((x) => `${x.gp ? `<div class="goalrow"><span>${esc(x.name)}: protein pr. aften</span><span>${num(x.p)} / ${num(x.gp)} g</span></div>${bar(x.p, x.gp)}` : ''}`).join('')}
+      <div class="muted small">Med jeres portioner. Aftensmål = dagsmålet minus det, I typisk spiser resten af dagen (madloggen), ellers en tredjedel. Træningsdage giver lidt mere.</div></div>`
       : '<div class="muted small" style="margin-top:.5rem">Sæt jeres kcal- og proteinmål under Familie for at se ugen mod målene.</div>'}
   </div>`;
 }
@@ -288,7 +292,7 @@ function openSwap(day) {
     <button class="btn" id="swapAsk" type="button" style="margin-top:.5rem">✨ Ny ret fra Claude</button>
     ${favs.length ? `<div class="section-label">Eller vælg en gemt ret</div>
       <div class="card rlist">${favs.map((r) => `<button class="r" data-pick="${r.id}" type="button"><span class="em">${esc(r.emoji)}</span><span style="flex:1"><b>${esc(r.name)}</b><div class="meta">${[r.minutes ? `${r.minutes} min` : '', r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : ''].filter(Boolean).join(' · ')}</div></span>${r.favorite ? '<span class="star">★</span>' : ''}</button>`).join('')}</div>` : ''}
-    ${p ? '<button class="link-btn danger" id="swapClear" type="button" style="margin-top:.6rem">Fjern retten fra dagen</button>' : ''}
+    ${p ? '<button class="btn ghost danger-btn" id="swapClear" type="button" style="margin-top:.8rem">Fjern fra madplanen</button>' : ''}
   `);
   $('sheetBody').querySelectorAll('[data-wish]').forEach((c) => c.onclick = () => {
     c.classList.toggle('on');
@@ -300,11 +304,33 @@ function openSwap(day) {
     try { await fn({ action: 'set', day, recipe_id: b.dataset.pick }); await loadAll(); render(); toast('Retten er byttet'); }
     catch (e) { toast(`Det gik galt: ${e.message}`, 5000); } finally { busy(false); }
   });
-  if ($('swapClear')) $('swapClear').onclick = async () => {
-    closeSheet(); busy(true, 'Fjerner…', '');
-    try { await fn({ action: 'clear', day }); await loadAll(); render(); toast('Dagen er tømt'); }
-    catch (e) { toast(`Det gik galt: ${e.message}`, 5000); } finally { busy(false); }
-  };
+  if ($('swapClear')) $('swapClear').onclick = () => confirmRemove($('swapClear'), day);
+}
+
+// Fjern en ret helt fra madplanen (og fra iCloud-kalenderen). Rød knap, der spørger; Fortryd i 5 sek.
+function confirmRemove(b, day) {
+  if (!b.classList.contains('confirm')) {
+    b.classList.add('confirm'); b.textContent = 'Tryk igen for at fjerne';
+    setTimeout(() => { if (b.isConnected) { b.classList.remove('confirm'); b.textContent = 'Fjern fra madplanen'; } }, 4000);
+    return;
+  }
+  removeDay(day);
+}
+async function removeDay(day) {
+  const old = state.plan.get(day); if (!old) return;
+  const r = state.recipes.get(old.recipe_id);
+  dropSheet(); busy(true, 'Fjerner…', '');
+  try { await fn({ action: 'clear', day }); await loadAll(); render(); }
+  catch (e) { busy(false); return toast(`Det gik galt: ${e.message}`, 5000); }
+  busy(false);
+  toast(`${r ? r.name : 'Retten'} er fjernet fra ${fmtDay(day)}`, 5000, { label: 'Fortryd', run: async () => {
+    busy(true, 'Lægger retten tilbage…', '');
+    try {
+      await fn({ action: 'set', day, recipe_id: old.recipe_id });
+      if (old.status === 'godkendt') await fn({ action: 'approve', days: [day] });
+      await loadAll(); render();
+    } catch (e) { toast(`Kunne ikke fortryde: ${e.message}`, 5000); } finally { busy(false); }
+  } });
 }
 
 // ---------- Ret ----------
@@ -338,7 +364,9 @@ function openRecipe(id, day) {
         <button class="btn ghost" id="rFav" type="button">${r.favorite ? '★ Favorit' : '☆ Gem som favorit'}</button>
         ${day ? '<button class="btn ghost" id="rSwap" type="button">⟳ Byt ret</button>' : '<button class="btn ghost" id="rPlan" type="button">📅 Sæt på en dag</button>'}
       </div>
+      ${day && p ? '<button class="btn ghost danger-btn" id="rRemove" type="button">Fjern fra madplanen</button>' : ''}
     `);
+    if ($('rRemove')) $('rRemove').onclick = () => confirmRemove($('rRemove'), day);
     $('sMinus').onclick = () => { servings = Math.max(1, servings - 1); draw(); };
     $('sPlus').onclick = () => { servings = Math.min(20, servings + 1); draw(); };
     $('rShop').onclick = () => openShop(null, [{ recipe: r, factor: servings / base, day }]);
