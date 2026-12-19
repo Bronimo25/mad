@@ -303,3 +303,11 @@ textarea.input{min-height:70px;resize:vertical;line-height:1.4;}
 .wd.half{background:var(--gold);color:#fff;}
 .wd.miss{background:var(--urgent-soft);color:var(--urgent);}
 .wk-prog .muted.small{margin-top:.5rem;}
+
+/* Kun lodret scroll: intet sidelæns træk på telefonen (19. dec).
+   Lange ord brydes i stedet for at gøre siden bredere, og siden og arkene kan ikke trækkes vandret.
+   Bevidst vandrette rækker (chips) og tabeller ruller stadig vandret i deres egen boks. */
+html{overflow-x:hidden;overscroll-behavior-x:none;}
+body{overflow-wrap:break-word;}
+@media (max-width:768px){body{overflow-wrap:anywhere;}table{overflow-wrap:normal;}}
+.sheet{overflow-x:hidden;overscroll-behavior-x:none;}
