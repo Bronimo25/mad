@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mad-v13';
+const CACHE_NAME = 'mad-v14';
 const SHELL_FILES = [
   './',
   './index.html',
@@ -39,6 +39,6 @@ self.addEventListener('fetch', event => {
         if (response.ok) { const copy = response.clone(); caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy)); }
         return response;
       })
-      .catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined)))
+      .catch(() => caches.match(event.request, { ignoreSearch: true }).then(cached => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined)))
   );
 });

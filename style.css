@@ -122,6 +122,8 @@ textarea.input{min-height:70px;resize:vertical;line-height:1.4;}
 .field > span{display:block;font-size:.8rem;font-weight:600;margin:0 0 .3rem .1rem;}
 .field small{display:block;color:var(--muted);font-size:.74rem;margin:.25rem .1rem 0;}
 
+.del-ask{grid-column:1/-1;border:none;border-radius:12px;background:var(--urgent);color:#fff;font-weight:700;font-size:.88rem;min-height:44px;margin:.1rem 0 .35rem;}
+
 /* Bundark */
 .sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50;}
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:51;background:var(--bg);border-radius:22px 22px 0 0;box-shadow:var(--sheet-shadow);max-height:90dvh;overflow:auto;padding:.4rem 1rem calc(1.2rem + env(safe-area-inset-bottom));max-width:600px;margin:0 auto;}

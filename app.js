@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ls = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  del: (k) => { try { localStorage.removeItem(k); } catch { /* lukket */ } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* fuld */ } },
 };
 
@@ -137,17 +138,18 @@ async function loadAll() {
   state.recipes = new Map((recipes.data || []).map((r) => [r.id, r]));
   state.plan = new Map((plan.data || []).map((p) => [p.day, p]));
   state.lists = lists.data || [];
-  ls.set('mad-cache', { prefs: state.prefs, recipes: recipes.data, plan: plan.data, lists: state.lists, at: Date.now() });
+  ls.set('mad-cache', { me: state.me, prefs: state.prefs, recipes: recipes.data, plan: plan.data, lists: state.lists, at: Date.now() });
 }
 
 let reloadTimer = 0;
 function scheduleReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(async () => { try { await loadAll(); render(); } catch { /* prøv næste gang */ } }, 400);
+  reloadTimer = setTimeout(async () => { try { await loadAll(); if (!familyBusy()) render(); } catch { /* prøv næste gang */ } }, 400);
 }
 
 // ---------- Visning ----------
 function setTab(tab) {
+  if (state.tab === 'family') saveFamily(); // gem det, der lige er skrevet, før siden skiftes ud
   state.tab = tab;
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   if (tab === 'log' && sb) { $('title').textContent = 'Madlog'; reloadLog(); } else render();
@@ -265,7 +267,8 @@ async function suggestDays(days, wish = '') {
     const r = await fn({ action: 'suggest', days, wish });
     if (days.length > 1 && r.summary) { state.summary = { week: iso(state.week), text: r.summary }; ls.set('mad-summary', state.summary); }
     await loadAll(); render();
-    toast(days.length === 1 ? 'Ny ret klar' : 'Forslaget er klar. Byt de retter, I ikke vil have, og godkend.');
+    if (r.errors && r.errors.length) toast(`Kalenderen blev ikke rettet: ${r.errors.join('; ')}. Tryk Godkend for at prøve igen.`, 6000);
+    else toast(days.length === 1 ? 'Ny ret klar' : 'Forslaget er klar. Byt de retter, I ikke vil have, og godkend.');
   } catch (e) { toast(`Det gik galt: ${e.message}`, 5000); } finally { busy(false); }
 }
 
@@ -400,8 +403,11 @@ function pickDay(r) {
 // ---------- Indkøb ----------
 const pantryWords = () => String(state.prefs.pantry || '').split(/[,;\n]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
 function isPantry(name, words) {
+  // Kun hele ord, så "peber" ikke rammer peberfrugt og "sukker" ikke rammer sukkerærter.
+  // Få faste endelser er stadig samme vare: bouillonterning, hvidløgsfed.
   const n = String(name || '').toLowerCase();
-  return words.some((w) => n === w || n.split(/[\s-]+/).includes(w) || (w.length > 4 && n.includes(w)));
+  const parts = n.split(/[^a-zæøåéü0-9]+/).filter(Boolean).map((x) => x.replace(/s?(terning(er)?|fed)$/, '') || x);
+  return words.some((w) => n === w || parts.includes(w) || (/[^a-zæøåéü0-9]/.test(w) && ` ${n} `.includes(` ${w} `)));
 }
 
 // Løs nøgle til at genkende samme vare: små bogstaver, uden "øko" og tegn, fx "Agurk (øko)" = "agurk"
@@ -536,6 +542,7 @@ function renderFamily() {
   const p = state.prefs;
   const people = p.people || [];
   const lists = state.lists;
+  clearTimeout(famTimer); // felterne tegnes om, så et ventende gem ville læse de nye
   $('view').innerHTML = `
     <div class="section-label">Personer og mål pr. dag</div>
     <div class="card pad">
@@ -569,18 +576,38 @@ function renderFamily() {
     <div class="card pad" id="baseSettings"></div>
     <div class="muted small" style="text-align:center;margin-top:.6rem">Logget ind som ${esc(state.me)}</div>
   `;
-  const bindPeople = () => {
-    $('people').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { b.closest('.person').remove(); });
-    $('people').querySelectorAll('[data-calc]').forEach((b) => b.onclick = () => openCalc(b.closest('.person')));
-    $('people').querySelectorAll('[data-k="adult"]').forEach((c) => c.addEventListener('change', () => c.closest('.person').querySelector('[data-calc]').classList.toggle('hidden', !c.checked)));
+  $('addPerson').onclick = () => {
+    $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now()));
+    $('people').lastElementChild.querySelector('[data-k="name"]').focus();
   };
-  bindPeople();
-  $('addPerson').onclick = () => { $('people').insertAdjacentHTML('beforeend', personRow({ name: '', adult: false }, Date.now())); bindPeople(); };
-  // Luk = gem (fælles regel): hver ændring gemmes kort efter, med Fortryd i 5 sekunder
-  const auto = () => { clearTimeout(famTimer); famTimer = setTimeout(saveFamily, 400); };
-  $('view').querySelectorAll('input, textarea, select').forEach((el) => el.addEventListener('change', auto));
-  $('people').addEventListener('click', (e) => { if (e.target.closest('[data-del]')) auto(); });
+  $('people').onclick = (e) => {
+    const row = e.target.closest('.person'); if (!row) return;
+    if (e.target.closest('[data-calc]')) openCalc(row);
+    else if (e.target.closest('[data-del]')) askRemovePerson(row);
+    else if (e.target.closest('.del-ask')) { row.remove(); saveFamily(); }
+  };
+  famBase = readFamily();
   if (window.BronimoSettings) BronimoSettings.mount($('baseSettings'), { sb });
+}
+
+// Luk = gem (fælles regel): hver ændring gemmes kort efter, med Fortryd i 5 sekunder.
+// Lytter på hele siden, så felter på en nytilføjet person også er med.
+$('view').addEventListener('change', (e) => {
+  if (state.tab !== 'family' || e.target.closest('#baseSettings')) return;
+  if (e.target.matches('[data-k="adult"]')) e.target.closest('.person').querySelector('[data-calc]').classList.toggle('hidden', !e.target.checked);
+  clearTimeout(famTimer); famTimer = setTimeout(saveFamily, 400);
+});
+// Lægges appen væk midt i en tekst, gemmes den også
+document.addEventListener('visibilitychange', () => { if (document.hidden && state.tab === 'family') saveFamily(); });
+
+// Slet er rød og spørger først; en tom ny række fjernes bare
+function askRemovePerson(row) {
+  const name = row.querySelector('[data-k="name"]').value.trim();
+  if (!name) { row.remove(); saveFamily(); return; }
+  if (row.querySelector('.del-ask')) return;
+  row.insertAdjacentHTML('beforeend', `<button class="del-ask" type="button">Fjern ${esc(name)}</button>`);
+  const ask = row.querySelector('.del-ask');
+  setTimeout(() => ask.remove(), 4000);
 }
 
 function personRow(x, i) {
@@ -598,17 +625,18 @@ const calcLabel = (pr) => calcGoals(pr)
   : '<span>🧮 Beregn mål ud fra alder, vægt og ønske</span><span class="r">›</span>';
 
 let famTimer = null;
-async function saveFamily() {
-  clearTimeout(famTimer);
-  if (!$('fLikes')) return; // Familie-siden er ikke åben længere
+let famBase = null; // felterne, som de så ud, da siden blev tegnet eller sidst gemt
+const sameVal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function readFamily() {
+  if (!$('fLikes')) return null; // Familie-siden er ikke åben
   const people = [...document.querySelectorAll('#people .person')].map((row) => {
     const v = (k) => row.querySelector(`[data-k="${k}"]`);
     const n = (k) => { const x = v(k).value.trim(); return x === '' ? null : Math.round(Number(x)); };
     let profile = null; try { profile = JSON.parse(row.dataset.profile || 'null'); } catch { /* tom */ }
     return { name: v('name').value.trim(), adult: v('adult').checked, kcal: n('kcal'), protein: n('protein'), ...(profile ? { profile } : {}) };
   }).filter((x) => x.name);
-  const data = {
-    ...state.prefs,
+  return {
     people,
     likes: $('fLikes').value.trim(), dislikes: $('fDislikes').value.trim(), allergies: $('fAllergies').value.trim(),
     wishes: $('fWishes').value.trim(), pantry: $('fPantry').value.trim(),
@@ -617,17 +645,42 @@ async function saveFamily() {
     models: { plan: $('fModel').value, log: $('fModel').value },
     habits: [...document.querySelectorAll('[data-habit]')].filter((x) => x.checked).map((x) => x.dataset.habit),
   };
-  if (JSON.stringify(data) === JSON.stringify(state.prefs)) return;
-  const prev = state.prefs;
-  const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
-  if (error) return toast(`Kunne ikke gemme: ${error.message}`, 5000);
-  state.prefs = data;
+}
+
+// Er man i gang på Familie-siden? Så må en opdatering fra en anden enhed ikke tegne den om.
+function familyBusy() {
+  if (state.tab !== 'family' || !$('fLikes')) return false;
+  if (!$('sheet').classList.contains('hidden')) return true;
+  const a = document.activeElement;
+  return !!(a && a.matches('input,textarea,select') && $('view').contains(a)) || !sameVal(readFamily(), famBase);
+}
+
+// Gemmer kun de felter, der er ændret her, så den anden voksnes samtidige ændringer ikke overskrives
+async function saveFamily() {
+  clearTimeout(famTimer);
+  const form = readFamily(); if (!form || !famBase) return;
+  const keys = Object.keys(form).filter((k) => !sameVal(form[k], famBase[k]));
+  if (!keys.length) return;
+  const pick = (o) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+  const old = pick(state.prefs); const base = famBase;
+  const store = async (part) => {
+    const data = { ...state.prefs, ...part };
+    state.prefs = data;
+    const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
+    if (error) throw new Error(error.message);
+    return data;
+  };
+  famBase = form;
+  let data;
+  try { data = await store(pick(form)); } catch (e) {
+    state.prefs = { ...state.prefs, ...old };
+    if (famBase === form) famBase = base; // teksten står der stadig og prøves igen ved næste ændring
+    return toast(`Kunne ikke gemme: ${e.message}`, 5000);
+  }
   try { await syncHabits(data); } catch (e) { return toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); }
   BronimoSheet.saved(async () => {
-    const { error: e2 } = await sb.from('meal_prefs').upsert({ id: 1, data: prev, updated_at: new Date().toISOString() });
-    if (e2) throw e2;
-    state.prefs = prev;
-    try { await syncHabits(prev); } catch {}
+    const back = await store(old);
+    try { await syncHabits(back); } catch {}
     if (state.tab === 'family') render();
   });
 }
@@ -1162,37 +1215,68 @@ async function syncHabits(prefs) {
 function showAuth(msg) { $('auth').classList.remove('hidden'); $('app').classList.add('hidden'); $('authError').textContent = msg || ''; }
 function showApp() { $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); }
 
-let booted = false;
+let booted = false; let live = false; let listening = false;
+
+// Uden net vises den gemte madplan, så den også kan bruges i butikken. Man logges kun ud, når serveren
+// har svaret, at kontoen ikke har adgang, og ikke når svaret bare udebliver.
 async function boot() {
   if (booted) return; booted = true;
-  const { data: name, error } = await sb.rpc('my_display_name');
-  if (error || !name) { await sb.auth.signOut({ scope: 'local' }); booted = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
-  state.me = name;
-  showApp();
-  if (window.BronimoPasskey) BronimoPasskey.offer(sb);
-  if (window.BronimoSettings) BronimoSettings.init(sb);
-  state.week = defaultWeek();
   const cache = ls.get('mad-cache', null);
   if (cache) {
+    state.me = cache.me || '';
     state.prefs = cache.prefs || {}; state.recipes = new Map((cache.recipes || []).map((r) => [r.id, r]));
     state.plan = new Map((cache.plan || []).map((p) => [p.day, p])); state.lists = cache.lists || [];
+    state.week = defaultWeek();
+    showApp(); setTab(state.tab);
   }
-  setTab(state.tab);
-  try { await loadAll(); render(); } catch (e) { $('syncDot').classList.add('offline'); toast(`Kunne ikke hente data: ${e.message}`, 5000); }
+  await connect(cache);
+}
+
+let connecting = false;
+async function connect(cache) {
+  if (live || connecting) return; connecting = true;
+  const { data: name, error } = await sb.rpc('my_display_name').then((r) => r, (e) => ({ data: null, error: e }));
+  connecting = false;
+  if (!booted) return; // logget ud imens
+  if (error) {
+    $('syncDot').classList.add('offline');
+    if (cache) toast('Ingen forbindelse. Viser den gemte madplan.', 4000);
+    else { booted = false; showAuth('Ingen forbindelse. Prøv igen, når du har net.'); }
+    return;
+  }
+  if (!name) { ls.del('mad-cache'); await sb.auth.signOut({ scope: 'local' }); booted = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
+  live = true;
+  state.me = name;
+  if (!state.week) state.week = defaultWeek();
+  if (!cache) { showApp(); setTab(state.tab); }
+  if (window.BronimoPasskey) BronimoPasskey.offer(sb);
+  if (window.BronimoSettings) BronimoSettings.init(sb);
+  try { await loadAll(); if (!familyBusy()) render(); } catch (e) { $('syncDot').classList.add('offline'); toast(`Kunne ikke hente data: ${e.message}`, 5000); }
+  if (listening) return; listening = true;
   sb.channel('mad').on('postgres_changes', { event: '*', schema: 'public', table: 'meal_plan' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_recipes' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_prefs' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'food_log' }, () => { if (state.tab === 'log') scheduleLogReload(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'chores_done' }, () => { if (state.tab === 'log') scheduleLogReload(); })
     .subscribe((s) => $('syncDot').classList.toggle('offline', s !== 'SUBSCRIBED'));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleReload(); });
 }
+// Tilbage på nettet eller tilbage i appen: hent det nyeste, eller prøv at forbinde igen
+function wake() { if (!booted) return; if (live) scheduleReload(); else connect(ls.get('mad-cache', null)); }
+window.addEventListener('online', wake);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+
+// Er login udløbet uden net, melder Supabase "ingen session", selv om den stadig ligger på telefonen
+const hasStoredLogin = () => { try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k)); } catch { return false; } };
 
 if (!window.supabase || typeof window.supabase.createClient !== 'function') {
   showAuth('Kunne ikke indlæse. Tjek internetforbindelsen og genindlæs siden.');
 } else {
   sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { experimental: { passkey: true } } });
-  sb.auth.onAuthStateChange((_e, session) => { if (session) setTimeout(boot, 0); else { booted = false; showAuth(); } });
+  sb.auth.onAuthStateChange((e, session) => {
+    if (session) setTimeout(() => (booted ? wake() : boot()), 0);
+    else if (e === 'INITIAL_SESSION' && hasStoredLogin() && ls.get('mad-cache', null)) setTimeout(boot, 0);
+    else { booted = false; live = false; if (e === 'SIGNED_OUT') ls.del('mad-cache'); showAuth(); }
+  });
   const doLogin = async () => {
     const email = $('authEmail').value.trim(), password = $('authPassword').value;
     if (!email || !password) { $('authError').textContent = 'Udfyld e-mail og adgangskode.'; return; }

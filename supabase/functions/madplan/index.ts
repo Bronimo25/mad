@@ -141,7 +141,7 @@ Deno.serve(async (req) => {
       const wish = typeof body.wish === 'string' ? body.wish.trim().slice(0, 300) : '';
       const out = await suggest(sb, auth, prefs, days, wish);
       // Gem retter og plan
-      const plan: Record<string, unknown>[] = [];
+      const plan: Record<string, unknown>[] = []; const errors: string[] = [];
       const { data: existing } = await sb.from('meal_plan').select('*').in('day', days);
       const byDay = new Map((existing || []).map((p: { day: string }) => [p.day, p]));
       for (const d of out.dishes) {
@@ -152,14 +152,15 @@ Deno.serve(async (req) => {
         if (old && old.status === 'godkendt' && uid) {
           // Allerede i kalenderen: ret begivenheden med det samme
           const r = await kalender(auth, { action: 'update', calendar, uid, event: { title: d.name } });
-          if (r.error) uid = null; else status = 'godkendt';
+          // Ved fejl beholdes koblingen, så næste "Godkend" retter den samme begivenhed i stedet for at lave en ny
+          if (!r.error) status = 'godkendt'; else if (gone(r)) uid = null; else errors.push(`${d.day}: ${r.error}`);
         }
-        const row = { day: d.day, recipe_id: recipeId, status, calendar_uid: status === 'godkendt' ? uid : null, note: d.why.slice(0, 500), updated_by: who, updated_at: new Date().toISOString() };
+        const row = { day: d.day, recipe_id: recipeId, status, calendar_uid: uid, note: d.why.slice(0, 500), updated_by: who, updated_at: new Date().toISOString() };
         const { error } = await sb.from('meal_plan').upsert(row);
         if (error) throw new Error(error.message);
         plan.push(row);
       }
-      return reply({ plan, summary: out.summary });
+      return reply({ plan, summary: out.summary, errors });
     }
 
     if (body.action === 'approve') {
@@ -173,7 +174,7 @@ Deno.serve(async (req) => {
         const title = r.meal_recipes?.name || 'Aftensmad';
         let uid = r.calendar_uid;
         let res = uid ? await kalender(auth, { action: 'update', calendar, uid, event: { title } }) : { error: 'ny' };
-        if (res.error) {
+        if (!uid || gone(res)) {
           res = await kalender(auth, { action: 'create', calendar, event: { title, start: r.day, allDay: true } });
           uid = (res.uid as string) || null;
         }
@@ -190,10 +191,12 @@ Deno.serve(async (req) => {
       const { data: recipe } = await sb.from('meal_recipes').select('id, name').eq('id', recipeId).maybeSingle();
       if (!recipe) return reply({ error: 'Fandt ikke retten' }, 404);
       const { data: old } = await sb.from('meal_plan').select('status, calendar_uid').eq('day', day).maybeSingle();
-      let status = 'forslag'; let uid: string | null = null;
-      if (old?.status === 'godkendt' && old.calendar_uid) {
-        const r = await kalender(auth, { action: 'update', calendar, uid: old.calendar_uid, event: { title: recipe.name } });
-        if (!r.error) { status = 'godkendt'; uid = old.calendar_uid; }
+      let status = 'forslag'; let uid: string | null = old?.calendar_uid || null;
+      if (old?.status === 'godkendt' && uid) {
+        const r = await kalender(auth, { action: 'update', calendar, uid, event: { title: recipe.name } });
+        if (!r.error) status = 'godkendt';
+        else if (gone(r)) uid = null;
+        else return reply({ error: `Retten er ikke byttet, for kalenderen svarede: ${r.error}` }, 502);
       }
       const row = { day, recipe_id: recipe.id, status, calendar_uid: uid, note: null, updated_by: who, updated_at: new Date().toISOString() };
       const { error } = await sb.from('meal_plan').upsert(row);
@@ -237,8 +240,12 @@ Deno.serve(async (req) => {
       const day = String(body.day || '');
       if (!DATE.test(day)) return reply({ error: 'Mangler dag' }, 400);
       const { data: old } = await sb.from('meal_plan').select('calendar_uid').eq('day', day).maybeSingle();
-      if (old?.calendar_uid) await kalender(auth, { action: 'delete', calendar, uid: old.calendar_uid });
-      await sb.from('meal_plan').delete().eq('day', day);
+      if (old?.calendar_uid) {
+        const r = await kalender(auth, { action: 'delete', calendar, uid: old.calendar_uid });
+        if (r.error && !gone(r)) return reply({ error: `Retten er ikke fjernet, for kalenderen svarede: ${r.error}` }, 502);
+      }
+      const { error } = await sb.from('meal_plan').delete().eq('day', day);
+      if (error) throw new Error(error.message);
       return reply({ ok: true });
     }
 
@@ -273,6 +280,9 @@ async function kalender(auth: string, body: Record<string, unknown> | null, days
   if (!r.ok && !j.error) j.error = `Kalenderen svarede ${r.status}`;
   return j;
 }
+
+// Begivenheden er allerede slettet i iCloud (teksten kommer fra kalender-funktionens write.ts)
+const gone = (r: Record<string, unknown>) => r.error === 'Fandt ikke aftalen';
 
 async function suggest(sb: SupabaseClient, auth: string, prefs: Prefs, days: string[], wish: string): Promise<{ summary: string; dishes: Dish[] }> {
   const first = days[0]; const last = days[days.length - 1];
