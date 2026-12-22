@@ -23,3 +23,13 @@ test('basisvarer matcher kun hele ord', () => {
   for (const n of ['Peber', 'Friskkværnet peber', 'Salt, groft', 'Hvidløg', 'Hvidløgsfed', 'Bouillonterning', 'Bouillonterninger', 'Mørk soja sauce']) assert.ok(isPantry(n, words), n);
   for (const n of ['Peberfrugt', 'Rød peberfrugt', 'Sukkerærter', 'Peanutsmør', 'Pebermynte', 'Saltkød']) assert.ok(!isPantry(n, words), n);
 });
+
+test('ingredienslinjer kan læses og skrives', () => {
+  const src = read('retter.js').match(/const UNITS[\s\S]*?\n}\n/)[0];
+  const parse = new Function(`const num = String; ${src}; return parseIng;`)();
+  assert.deepEqual(parse('600 g Kyllingebryst', [{ name: 'Kyllingebryst', category: 'Kød & fisk' }]), { name: 'Kyllingebryst', qty: 600, unit: 'g', category: 'Kød & fisk' });
+  assert.deepEqual(parse('2,5 dl Fløde'), { name: 'Fløde', qty: 2.5, unit: 'dl', category: 'Andet' });
+  assert.deepEqual(parse('½ Agurk'), { name: 'Agurk', qty: 0.5, unit: '', category: 'Andet' });
+  assert.deepEqual(parse('Salt'), { name: 'Salt', qty: 0, unit: '', category: 'Andet' });
+  assert.equal(parse('  '), null);
+});

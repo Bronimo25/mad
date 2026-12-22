@@ -19,7 +19,7 @@ let sb = null;
 const state = {
   me: '', tab: 'week', week: null, prefs: {}, recipes: new Map(), plan: new Map(), lists: [],
   summary: ls.get('mad-summary', null), filter: 'alle', search: '',
-  logDay: null, logPerson: ls.get('mad-log-person', ''), log: [], kids: [], habitTasks: [], habitDone: [], photo: null,
+  logDay: null, logPerson: ls.get('mad-log-person', ''), log: [], kids: [], habitTasks: [], habitDone: [], photo: null, cal: {},
 };
 
 // ---------- Datoer ----------
@@ -125,7 +125,10 @@ async function fn(body) {
 async function loadAll() {
   if (state.tab === 'log') loadLog().then(() => { if (state.tab === 'log') renderLog(); }).catch(() => {});
   loadTargetData().then(() => { if (state.tab === 'log' || state.tab === 'week') render(); }).catch(() => {});
-  const from = iso(addDays(state.week, -35)), to = iso(addDays(state.week, 21));
+  loadCalendar().then((changed) => { if (changed && state.tab === 'week') render(); }).catch(() => {});
+  // Ugen, der vises, og altid også i dag (kortet "I aften")
+  const cur = monday(new Date()); const early = state.week < cur ? state.week : cur; const late = state.week > cur ? state.week : cur;
+  const from = iso(addDays(early, -35)), to = iso(addDays(late, 21));
   const [prefs, recipes, plan, lists] = await Promise.all([
     sb.from('meal_prefs').select('data').eq('id', 1).maybeSingle(),
     sb.from('meal_recipes').select('*').order('name').limit(1000),
@@ -138,7 +141,29 @@ async function loadAll() {
   state.recipes = new Map((recipes.data || []).map((r) => [r.id, r]));
   state.plan = new Map((plan.data || []).map((p) => [p.day, p]));
   state.lists = lists.data || [];
-  ls.set('mad-cache', { me: state.me, prefs: state.prefs, recipes: recipes.data, plan: plan.data, lists: state.lists, at: Date.now() });
+  ls.set('mad-cache', { me: state.me, prefs: state.prefs, recipes: recipes.data, plan: plan.data, lists: state.lists, cal: state.cal, at: Date.now() });
+  loadedAt = Date.now();
+}
+let loadedAt = 0;
+
+// Retter, familien selv har skrevet i iCloud-kalenderen "Madplan". Kalenderen er langsom (2-4 sek.),
+// så den hentes ved siden af resten og højst hvert 5. minut pr. uge.
+const calAt = new Map();
+async function loadCalendar(force) {
+  const wk = iso(state.week); const today = todayIso();
+  if (!force && Date.now() - (calAt.get(wk) || 0) < 3e5) return false;
+  calAt.set(wk, Date.now());
+  try {
+    const before = JSON.stringify(state.cal);
+    const spans = [wk]; if (today < wk || today > iso(addDays(state.week, 6))) spans.push(today);
+    for (const from of spans) {
+      const n = from === wk ? 7 : 1;
+      const { days } = await fn({ action: 'calendar', from, days: n });
+      for (let i = 0; i < n; i++) delete state.cal[iso(addDays(fromIso(from), i))];
+      Object.assign(state.cal, days);
+    }
+    return JSON.stringify(state.cal) !== before;
+  } catch (e) { calAt.delete(wk); throw e; }
 }
 
 let reloadTimer = 0;
@@ -209,30 +234,27 @@ function renderWeek() {
   const rows = days.map((d) => {
     const p = state.plan.get(d); const r = p && state.recipes.get(p.recipe_id);
     const dt = fromIso(d);
-    const tags = [];
-    if (p) tags.push(p.status === 'godkendt' ? '<span class="tag t-ok">I kalenderen</span>' : '<span class="tag t-new">Forslag</span>');
-    if (r && r.minutes && r.minutes <= 25) tags.push(`<span class="tag t-busy">${r.minutes} min</span>`);
-    if (r && (r.tags || []).some((t) => /børn/i.test(t))) tags.push('<span class="tag t-kid">Børnefavorit</span>');
-    const meta = r ? [r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : '', r.veg ? `${num(r.veg, 1)} grønt` : ''].filter(Boolean).join(' · ') : '';
-    const por = r ? adults().map((a) => { const x = portionFor(a.name, d, r); return x ? `${esc(a.name)} ${fmtPortion(x)}${targetInfo(a.name).isTrain(d) ? ' 💪' : ''}` : ''; }).filter(Boolean).join(' · ') : '';
+    const own = r ? '' : calTitle(d);
+    const tag = own ? '<span class="tag t-kid">Fra kalenderen</span>' : p ? (p.status === 'godkendt' ? '<span class="tag t-ok">I kalenderen</span>' : '<span class="tag t-new">Forslag</span>') : '';
     return `<div class="day${d === today ? ' today' : ''}${d < today ? ' past' : ''}">
       <div class="dl">${DAY_NAMES[dt.getDay()]}<b>${dt.getDate()}</b></div>
-      <div class="em">${r ? esc(r.emoji) : '·'}</div>
+      <div class="em">${r ? esc(r.emoji) : own ? '🍽️' : '·'}</div>
       <button class="dmain" data-open="${d}" type="button">
-        <div class="dish${r ? '' : ' empty'}">${r ? esc(r.name) : 'Ikke planlagt'}</div>
-        ${r || p ? `<div class="meta">${tags.join('')}${esc(meta)}</div>` : ''}
-        ${por ? `<div class="meta por">🍽️ Portioner: ${por}</div>` : ''}
+        <div class="dish${r || own ? '' : ' empty'}">${r ? esc(r.name) : own ? esc(own) : 'Ikke planlagt'}</div>
+        ${tag ? `<div class="meta">${tag}${r && r.minutes ? `${r.minutes} min` : ''}</div>` : ''}
       </button>
       <button class="swap" data-swap="${d}" type="button" aria-label="Byt ret">⟳</button>
     </div>`;
   }).join('');
 
-  const open = days.filter((d) => d >= today && state.plan.get(d)?.status !== 'godkendt');
+  const open = days.filter((d) => d >= today && state.plan.get(d)?.status !== 'godkendt' && (state.plan.get(d) || !calTitle(d)));
   const pending = days.filter((d) => state.plan.get(d)?.status === 'forslag');
   const planned = days.filter((d) => state.plan.get(d));
   const sum = state.summary && state.summary.week === iso(state.week) ? state.summary.text : '';
 
   $('view').innerHTML = `
+    ${tonightCard()}
+    ${tasteCard()}
     <div class="week-nav">
       <button class="round" id="prevWeek" type="button" aria-label="Forrige uge">‹</button>
       <div class="wk"><b>Uge ${wk}</b><small>${range}</small></div>
@@ -248,6 +270,7 @@ function renderWeek() {
     ${open.length ? '<div class="muted small" style="text-align:center;margin:-.2rem 0 .8rem">Claude foreslår kun til dage, der ikke er godkendt. ⟳ bytter én ret.</div>' : ''}
     ${nutritionCard(days)}
   `;
+  bindTonight(); bindTaste();
   $('prevWeek').onclick = () => { state.week = addDays(state.week, -7); scheduleReload(); render(); };
   $('nextWeek').onclick = () => { state.week = addDays(state.week, 7); scheduleReload(); render(); };
   if ($('suggestBtn')) $('suggestBtn').onclick = () => suggestDays(open);
@@ -285,10 +308,10 @@ async function approve(days) {
 // ---------- Byt én ret ----------
 function openSwap(day) {
   const p = state.plan.get(day); const cur = p && state.recipes.get(p.recipe_id);
-  const favs = [...state.recipes.values()].sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name, 'da')).slice(0, 40);
+  const favs = [...state.recipes.values()].filter((r) => r.rating !== -1).sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name, 'da')).slice(0, 40);
   openSheet(`
     <h2>${esc(fmtDay(day)[0].toUpperCase() + fmtDay(day).slice(1))}</h2>
-    <div class="muted">${cur ? `Nu: ${esc(cur.emoji)} ${esc(cur.name)}` : 'Ingen ret endnu'}</div>
+    <div class="muted">${cur ? `Nu: ${esc(cur.emoji)} ${esc(cur.name)}` : calTitle(day) ? `Fra kalenderen: ${esc(calTitle(day))}. Vælger du en ny ret, erstatter den teksten i kalenderen, når du godkender.` : 'Ingen ret endnu'}</div>
     <div class="section-label">Spørg Claude</div>
     <input class="input" id="swapWish" placeholder="Ønske (valgfrit), fx fisk, hurtig, vegetar" maxlength="200">
     <div class="chips">${['Hurtig', 'Fisk', 'Vegetar', 'Børnefavorit', 'Rester', 'Hyggemad'].map((c) => `<button class="chip" data-wish="${c}" type="button">${c}</button>`).join('')}</div>
@@ -341,7 +364,7 @@ function openRecipe(id, day) {
   const r = state.recipes.get(id); if (!r) return;
   const p = day && state.plan.get(day);
   const base = r.servings || 4;
-  let servings = Number(state.prefs.servings) || base;
+  let servings = base; // rettens eget antal: de voksnes portioner efter mål + børnene
   const pantry = pantryWords();
   const draw = () => {
     const f = servings / base;
@@ -356,19 +379,25 @@ function openRecipe(id, day) {
         <div class="stat"><b class="num">${r.minutes ? `${r.minutes}` : '–'}</b><span>minutter</span></div>
       </div></div>
       ${portionCard(r, day)}
-      <div class="section-label">Ingredienser <span class="r stepper"><button id="sMinus" type="button">−</button>${servings} pers.<button id="sPlus" type="button">+</button></span></div>
+      <div class="section-label">Ingredienser <span class="r stepper"><button id="sMinus" type="button">−</button>${servings} port.<button id="sPlus" type="button">+</button></span></div>
       <div class="card pad" style="padding-top:.3rem;padding-bottom:.3rem">${(r.ingredients || []).map((i) => {
         const home = isPantry(i.name, pantry);
         return `<div class="ing${home ? ' home' : ''}"><div>${esc(i.name)}${home ? ' <small>(har vi)</small>' : ''}</div><span>${esc(fmtQty(i.qty * f, i.unit))}</span></div>`;
       }).join('') || '<div class="muted">Ingen ingredienser</div>'}</div>
       <button class="btn" id="rShop" type="button">🛒 Læg på indkøbslisten</button>
+      ${(r.steps || []).length ? '<button class="btn soft" id="rCook" type="button" style="margin-top:.5rem">👩‍🍳 Lav maden</button>' : ''}
+      ${ratingRow(r)}
       ${(r.steps || []).length ? `<div class="section-label">Sådan gør du</div><div class="card pad"><ol class="steps">${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>` : ''}
       <div class="btn-row">
         <button class="btn ghost" id="rFav" type="button">${r.favorite ? '★ Favorit' : '☆ Gem som favorit'}</button>
         ${day ? '<button class="btn ghost" id="rSwap" type="button">⟳ Byt ret</button>' : '<button class="btn ghost" id="rPlan" type="button">📅 Sæt på en dag</button>'}
       </div>
+      <button class="btn ghost" id="rEdit" type="button" style="margin-bottom:.5rem">✏️ Ret opskrift</button>
       ${day && p ? '<button class="btn ghost danger-btn" id="rRemove" type="button">Fjern fra madplanen</button>' : ''}
     `);
+    if ($('rCook')) $('rCook').onclick = () => openCook(r);
+    $('rEdit').onclick = () => openEditRecipe(r, day);
+    bindRating($('sheetBody'), r);
     if ($('rRemove')) $('rRemove').onclick = () => confirmRemove($('rRemove'), day);
     $('sMinus').onclick = () => { servings = Math.max(1, servings - 1); draw(); };
     $('sPlus').onclick = () => { servings = Math.min(20, servings + 1); draw(); };
@@ -443,7 +472,7 @@ function shopQty(it) {
 
 async function openShop(days, entries) {
   if (!entries) {
-    entries = days.map((d) => { const p = state.plan.get(d); const r = p && state.recipes.get(p.recipe_id); return r ? { recipe: r, factor: (Number(state.prefs.servings) || r.servings || 4) / (r.servings || 4), day: d } : null; }).filter(Boolean);
+    entries = days.map((d) => { const p = state.plan.get(d); const r = p && state.recipes.get(p.recipe_id); return r ? { recipe: r, factor: 1, day: d } : null; }).filter(Boolean);
   }
   if (!entries.length) return toast('Ingen retter at handle ind til');
   const items = collect(entries);
@@ -515,27 +544,30 @@ function renderRecipes() {
   const q = state.search.trim().toLowerCase();
   const all = [...state.recipes.values()];
   const lastUsed = new Map();
-  for (const p of state.plan.values()) if (!lastUsed.has(p.recipe_id) || lastUsed.get(p.recipe_id) < p.day) lastUsed.set(p.recipe_id, p.day);
+  const nextUse = new Map(); const now = todayIso();
+  for (const p of state.plan.values()) if (p.day >= now) { if (!nextUse.has(p.recipe_id) || nextUse.get(p.recipe_id) > p.day) nextUse.set(p.recipe_id, p.day); } else if (!lastUsed.has(p.recipe_id) || lastUsed.get(p.recipe_id) < p.day) lastUsed.set(p.recipe_id, p.day);
   let list = all.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.tags || []).some((t) => t.toLowerCase().includes(q)));
   if (state.filter === 'favoritter') list = list.filter((r) => r.favorite);
   if (state.filter === 'hurtige') list = list.filter((r) => r.minutes && r.minutes <= 25);
-  list.sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name, 'da'));
+  list.sort((a, b) => (b.favorite - a.favorite) || ((b.rating || 0) - (a.rating || 0)) || a.name.localeCompare(b.name, 'da'));
   $('view').innerHTML = `
+    <button class="btn soft" id="rAdd" type="button" style="margin:.2rem 0 .6rem">＋ Tilføj en ret</button>
     <input class="input" id="rSearch" placeholder="Søg i retter" value="${esc(state.search)}">
     <div class="chips">${['alle', 'favoritter', 'hurtige'].map((f) => `<button class="chip${state.filter === f ? ' on' : ''}" data-f="${f}" type="button">${f[0].toUpperCase() + f.slice(1)}</button>`).join('')}</div>
     ${list.length ? `<div class="card rlist" style="margin-top:.5rem">${list.map((r) => `<button class="r" data-r="${r.id}" type="button">
       <span class="em">${esc(r.emoji)}</span>
-      <span style="flex:1;min-width:0"><b>${esc(r.name)}</b><div class="meta">${[r.minutes ? `${r.minutes} min` : '', r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : '', lastUsed.get(r.id) ? `sidst ${fmtDay(lastUsed.get(r.id))}` : ''].filter(Boolean).join(' · ')}</div></span>
-      ${r.favorite ? '<span class="star">★</span>' : ''}</button>`).join('')}</div>`
+      <span style="flex:1;min-width:0"><b>${esc(r.name)}</b><div class="meta">${[r.minutes ? `${r.minutes} min` : '', r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : '', nextUse.get(r.id) ? `på planen ${fmtDay(nextUse.get(r.id))}` : lastUsed.get(r.id) ? `sidst ${fmtDay(lastUsed.get(r.id))}` : ''].filter(Boolean).join(' · ')}</div></span>
+      ${r.rating === 1 ? '<span>👍</span>' : r.rating === -1 ? '<span>👎</span>' : ''}${r.favorite ? '<span class="star">★</span>' : ''}</button>`).join('')}</div>`
       : `<div class="card pad muted" style="margin-top:.5rem">${all.length ? 'Ingen retter matcher.' : 'Her samles alle retter, Claude har foreslået. Marker jeres favoritter med ★, så foreslår Claude dem igen.'}</div>`}
   `;
+  $('rAdd').onclick = openAddRecipe;
   $('rSearch').oninput = (e) => { state.search = e.target.value; const pos = e.target.selectionStart; renderRecipes(); $('rSearch').focus(); $('rSearch').setSelectionRange(pos, pos); };
   $('view').querySelectorAll('[data-f]').forEach((b) => b.onclick = () => { state.filter = b.dataset.f; renderRecipes(); });
   $('view').querySelectorAll('[data-r]').forEach((b) => b.onclick = () => openRecipe(b.dataset.r));
 }
 
 // ---------- Familie (mål og smag) ----------
-const MODEL_OPTS = [['opus', 'Opus 5.5 (bedst)'], ['sonnet', 'Sonnet 5.5 (halv pris)'], ['haiku', 'Haiku 5.5 (billigst)']];
+const MODEL_OPTS = [['opus', 'Opus 5.6 (bedst)'], ['sonnet', 'Sonnet 5.6 (halv pris)'], ['haiku', 'Haiku 5.5 (billigst)']];
 const modelSelect = (id, val) => `<select class="input" id="${id}">${MODEL_OPTS.map(([k, l]) => `<option value="${k}"${k === (val || 'opus') ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
 
 function renderFamily() {
@@ -549,7 +581,7 @@ function renderFamily() {
       <div class="person-h"><span>Navn</span><span>Voksen</span><span>kcal/dag</span><span>Protein g</span><span></span></div>
       <div id="people">${people.map((x, i) => personRow(x, i)).join('')}</div>
       <button class="link-btn" id="addPerson" type="button">+ Tilføj person</button>
-      <div class="muted small">Madplanen sigter efter, at aftensmaden dækker ca. en tredjedel af de voksnes mål. Børnene har ingen mål.</div>
+      <div class="muted small">Portionerne i retterne regnes ud fra de voksnes mål plus ½-¾ portion pr. barn.</div>
     </div>
     <div class="section-label">Smag og ønsker</div>
     <div class="card pad">
@@ -566,7 +598,6 @@ function renderFamily() {
     </div>
     <div class="section-label">Indstillinger</div>
     <div class="card pad">
-      <label class="field"><span>Portioner pr. ret</span><input class="input" id="fServings" type="number" min="1" max="20" inputmode="numeric" value="${esc(p.servings || 4)}"></label>
       <label class="field"><span>Indkøbsliste</span><select class="input" id="fList">${lists.map((l) => `<option${l.name === (p.list || 'Indkøb') ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
       <label class="field"><span>Claude-model</span>${modelSelect('fModel', (p.models || {}).plan)}<small>Bruges til både ugeforslag og madlog. Opus er bedst (ca. 15 øre pr. foto), Sonnet koster det halve, og Haiku er langt billigst.</small></label>
       <label class="field"><span>Kalender i iCloud</span><input class="input" id="fCal" value="${esc(p.calendar || 'Madplan')}"><small>Godkendte retter lægges her som heldagsbegivenheder, ligesom dashboardet læser dem.</small></label>
@@ -640,7 +671,6 @@ function readFamily() {
     people,
     likes: $('fLikes').value.trim(), dislikes: $('fDislikes').value.trim(), allergies: $('fAllergies').value.trim(),
     wishes: $('fWishes').value.trim(), pantry: $('fPantry').value.trim(),
-    servings: Math.min(20, Math.max(1, Number($('fServings').value) || 4)),
     list: $('fList').value || 'Indkøb', calendar: $('fCal').value.trim() || 'Madplan',
     models: { plan: $('fModel').value, log: $('fModel').value },
     habits: [...document.querySelectorAll('[data-habit]')].filter((x) => x.checked).map((x) => x.dataset.habit),
@@ -661,28 +691,33 @@ async function saveFamily() {
   const form = readFamily(); if (!form || !famBase) return;
   const keys = Object.keys(form).filter((k) => !sameVal(form[k], famBase[k]));
   if (!keys.length) return;
-  const pick = (o) => Object.fromEntries(keys.map((k) => [k, o[k]]));
-  const old = pick(state.prefs); const base = famBase;
-  const store = async (part) => {
-    const data = { ...state.prefs, ...part };
+  const base = famBase; famBase = form;
+  const ok = await savePrefs(Object.fromEntries(keys.map((k) => [k, form[k]])));
+  if (!ok && famBase === form) famBase = base; // teksten står der stadig og prøves igen ved næste ændring
+}
+
+// Gemmer en del af familiens oplysninger med "Gemt ✓ Fortryd". Svarer false, hvis det ikke lykkedes.
+async function savePrefs(part) {
+  const old = Object.fromEntries(Object.keys(part).map((k) => [k, state.prefs[k]]));
+  const store = async (x) => {
+    const data = { ...state.prefs, ...x };
     state.prefs = data;
     const { error } = await sb.from('meal_prefs').upsert({ id: 1, data, updated_at: new Date().toISOString() });
     if (error) throw new Error(error.message);
     return data;
   };
-  famBase = form;
   let data;
-  try { data = await store(pick(form)); } catch (e) {
+  try { data = await store(part); } catch (e) {
     state.prefs = { ...state.prefs, ...old };
-    if (famBase === form) famBase = base; // teksten står der stadig og prøves igen ved næste ændring
-    return toast(`Kunne ikke gemme: ${e.message}`, 5000);
+    toast(`Kunne ikke gemme: ${e.message}`, 5000); return false;
   }
-  try { await syncHabits(data); } catch (e) { return toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); }
+  try { await syncHabits(data); } catch (e) { toast(`Gemt, men vanerne kunne ikke oprettes: ${e.message}`, 5000); return true; }
   BronimoSheet.saved(async () => {
     const back = await store(old);
     try { await syncHabits(back); } catch {}
-    if (state.tab === 'family') render();
+    if (state.tab === 'family' || state.tab === 'week') render();
   });
+  return true;
 }
 
 // ---------- Beregn kcal- og proteinmål (vejledende) ----------
@@ -894,15 +929,6 @@ function renderLog() {
       <div class="wk"><b>${day === today ? 'I dag' : fmtDay(day)}</b><small>${day === today ? fmtDay(day) : ''}</small></div>
       <button class="round" id="nextDay" type="button" aria-label="Dagen efter"${day >= today ? ' disabled' : ''}>›</button>
     </div>
-    <div class="card pad">
-      <div class="lsum"><div><b class="num">${left == null ? num(t.kcal) : num(Math.abs(left))}</b><small>${left == null ? 'kcal i dag' : left >= 0 ? 'kcal tilbage' : 'kcal over'}</small></div></div>
-      ${bar('Kalorier', t.kcal, g.kcal, 'kcal', true)}
-      ${bar('Protein', t.protein, g.protein, 'g', false)}
-      ${bar('Grønt', t.veg, 3, 'portioner', false)}
-      ${!g.kcal && !g.protein ? '<div class="muted small">Sæt dine mål under Familie.</div>' : ''}
-    </div>
-    ${g.kcal || g.protein ? dayPlanCard(person, day) : ''}
-    ${habits ? `<div class="section-label">Sunde vaner</div><div class="habits">${habits}</div>` : ''}
     <div class="section-label">Hvad har du spist?</div>
     <div class="card pad addlog">
       <div class="chips small">${MEALS.map(([k, label]) => `<button class="chip${k === sel ? ' on' : ''}" data-meal="${k}" type="button">${label}</button>`).join('')}</div>
@@ -916,7 +942,16 @@ function renderLog() {
       ${dinner && !hasDinner ? `<button class="btn ghost" id="logDinner" type="button">${esc(dinner.emoji)} Aftensmad fra madplanen: ${esc(dinner.name)}${dinner.kcal ? ` (${num(Math.round(dinner.kcal * (portionFor(person, day, dinner) || 1)))} kcal)` : ''}</button>` : ''}
       <div class="muted small">Claude skønner kcal, protein og grønt. Bagefter kan du rette antal og gram eller fjerne linjer.</div>
     </div>
+    <div class="card pad">
+      <div class="lsum"><div><b class="num">${left == null ? num(t.kcal) : num(Math.abs(left))}</b><small>${left == null ? 'kcal i dag' : left >= 0 ? 'kcal tilbage' : 'kcal over'}</small></div></div>
+      ${bar('Kalorier', t.kcal, g.kcal, 'kcal', true)}
+      ${bar('Protein', t.protein, g.protein, 'g', false)}
+      ${bar('Grønt', t.veg, 3, 'portioner', false)}
+      ${!g.kcal && !g.protein ? '<div class="muted small">Sæt dine mål under Familie.</div>' : ''}
+    </div>
     ${groups || '<div class="muted small" style="text-align:center">Intet logget endnu.</div>'}
+    ${g.kcal || g.protein ? dayPlanCard(person, day) : ''}
+    ${habits ? `<div class="section-label">Sunde vaner</div><div class="habits">${habits}</div>` : ''}
     ${g.kcal || g.protein ? weekCard(person) : ''}
   `;
   const v = $('view');
@@ -993,7 +1028,7 @@ async function logDinner(r) {
     note: `${fmtPortion(f)} voksenportion af ${n}`, created_by: state.me };
   const { data, error } = await sb.from('food_log').insert(row).select('*').single();
   if (error) return toast(`Kunne ikke logge: ${error.message}`, 5000);
-  state.log.push(data); await autoHabits(); renderLog();
+  state.log.push(data); await autoHabits(); if (state.tab === 'log') renderLog();
 }
 
 // ---------- Ret et logget måltid: antal, gram og linjer ----------
@@ -1222,14 +1257,18 @@ let booted = false; let live = false; let listening = false;
 async function boot() {
   if (booted) return; booted = true;
   const cache = ls.get('mad-cache', null);
-  if (cache) {
-    state.me = cache.me || '';
-    state.prefs = cache.prefs || {}; state.recipes = new Map((cache.recipes || []).map((r) => [r.id, r]));
-    state.plan = new Map((cache.plan || []).map((p) => [p.day, p])); state.lists = cache.lists || [];
-    state.week = defaultWeek();
-    showApp(); setTab(state.tab);
-  }
+  if (cache) showCached(cache);
   await connect(cache);
+}
+// Vises med det samme ved start, før databasen har svaret
+let cachedShown = false;
+function showCached(cache) {
+  if (cachedShown) return; cachedShown = true;
+  state.me = cache.me || ''; state.cal = cache.cal || {};
+  state.prefs = cache.prefs || {}; state.recipes = new Map((cache.recipes || []).map((r) => [r.id, r]));
+  state.plan = new Map((cache.plan || []).map((p) => [p.day, p])); state.lists = cache.lists || [];
+  state.week = defaultWeek();
+  showApp(); setTab(state.tab);
 }
 
 let connecting = false;
@@ -1244,7 +1283,7 @@ async function connect(cache) {
     else { booted = false; showAuth('Ingen forbindelse. Prøv igen, når du har net.'); }
     return;
   }
-  if (!name) { ls.del('mad-cache'); await sb.auth.signOut({ scope: 'local' }); booted = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
+  if (!name) { ls.del('mad-cache'); await sb.auth.signOut({ scope: 'local' }); booted = false; cachedShown = false; showAuth('Din konto har ikke adgang. Bed om at blive tilføjet.'); return; }
   live = true;
   state.me = name;
   if (!state.week) state.week = defaultWeek();
@@ -1261,7 +1300,7 @@ async function connect(cache) {
     .subscribe((s) => $('syncDot').classList.toggle('offline', s !== 'SUBSCRIBED'));
 }
 // Tilbage på nettet eller tilbage i appen: hent det nyeste, eller prøv at forbinde igen
-function wake() { if (!booted) return; if (live) scheduleReload(); else connect(ls.get('mad-cache', null)); }
+function wake() { if (!booted) return; if (live) { if (Date.now() - loadedAt > 60000 || $('syncDot').classList.contains('offline')) scheduleReload(); } else connect(ls.get('mad-cache', null)); }
 window.addEventListener('online', wake);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 
@@ -1275,8 +1314,10 @@ if (!window.supabase || typeof window.supabase.createClient !== 'function') {
   sb.auth.onAuthStateChange((e, session) => {
     if (session) setTimeout(() => (booted ? wake() : boot()), 0);
     else if (e === 'INITIAL_SESSION' && hasStoredLogin() && ls.get('mad-cache', null)) setTimeout(boot, 0);
-    else { booted = false; live = false; if (e === 'SIGNED_OUT') ls.del('mad-cache'); showAuth(); }
+    else { booted = false; live = false; cachedShown = false; if (e === 'SIGNED_OUT') ls.del('mad-cache'); showAuth(); }
   });
+  const saved = ls.get('mad-cache', null);
+  if (saved && hasStoredLogin()) showCached(saved);
   const doLogin = async () => {
     const email = $('authEmail').value.trim(), password = $('authPassword').value;
     if (!email || !password) { $('authError').textContent = 'Udfyld e-mail og adgangskode.'; return; }
@@ -1312,7 +1353,7 @@ function dayPlanCard(person, day) {
     const ideas = mealIdeas(person, m.key, tg);
     const next = isToday && (i === cur || (i > cur && !dp.meals.slice(cur, i).some((x) => !x.logged && !x.fixed && x.key !== 'snack')));
     return `<div class="dp-row${next ? ' next' : ''}${passed ? ' passed' : ''}"><div class="dp-h"><span>${m.label}${next ? ' <i class="nx">næste</i>' : ''}</span><small class="num">ca. ${num(tg.kcal)} kcal · ${num(tg.protein)} g protein</small></div>
-      ${passed ? '' : `<div class="ideas">${ideas.map((x) => `<button class="idea" data-idea="${esc(JSON.stringify({ meal: m.key, title: x.title, emoji: x.emoji, kcal: x.kcal, protein: x.protein, veg: x.veg || 0, items: x.items || [] }))}" type="button"><span>${esc(x.emoji)}</span><span class="it"><b>${esc(x.title)}</b><small>${num(x.kcal)} kcal · ${num(x.protein)} g${x.fav ? ' · din favorit' : ''}</small></span><span class="add">+</span></button>`).join('')}</div>`}
+      ${passed ? '' : `${next ? '' : '<details class="dp-more"><summary>Se forslag</summary>'}<div class="ideas">${ideas.map((x) => `<button class="idea" data-idea="${esc(JSON.stringify({ meal: m.key, title: x.title, emoji: x.emoji, kcal: x.kcal, protein: x.protein, veg: x.veg || 0, items: x.items || [] }))}" type="button"><span>${esc(x.emoji)}</span><span class="it"><b>${esc(x.title)}</b><small>${num(x.kcal)} kcal · ${num(x.protein)} g${x.fav ? ' · din favorit' : ''}</small></span><span class="add">+</span></button>`).join('')}</div>${next ? '' : '</details>'}`}
     </div>`;
   }).join('');
   const tips = [];

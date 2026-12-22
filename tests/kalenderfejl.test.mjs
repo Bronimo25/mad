@@ -18,6 +18,7 @@ function setup(row, answer) {
     const q = {
       select: () => q, order: () => q, maybeSingle: () => { one = true; return q; },
       eq: (k, v) => { f.push((r) => r[k] === v); return q; }, in: (k, v) => { f.push((r) => v.includes(r[k])); return q; },
+      gte: (k, v) => { f.push((r) => r[k] >= v); return q; }, lte: (k, v) => { f.push((r) => r[k] <= v); return q; },
       update: (v) => { op = 'update'; val = v; return q; }, upsert: (v) => { op = 'upsert'; val = v; return q; }, delete: () => { op = 'delete'; return q; },
       then: (ok, bad) => Promise.resolve().then(() => {
         const hit = db[t].filter((r) => f.every((x) => x(r)));
@@ -32,7 +33,7 @@ function setup(row, answer) {
   };
   let handler;
   const Deno = { env: { get: () => 'x' }, serve: (h) => { handler = h; } };
-  const fetch = async (_u, o) => { const b = JSON.parse(o.body); sent.push(b.action); const r = answer(b); return { ok: !r.error, status: r.error ? 502 : 200, json: async () => r }; };
+  const fetch = async (_u, o) => { const b = o.body ? JSON.parse(o.body) : { action: 'hent' }; sent.push(b.action); const r = answer(b); return { ok: !r.error, status: r.error ? 502 : 200, json: async () => r }; };
   new Function('Anthropic', 'createClient', 'Deno', 'fetch', code)(Anthropic, () => ({ from, rpc: async () => ({ data: true, error: null }) }), Deno, fetch);
   const call = async (body) => (await handler(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }))).json();
   return { db, sent, call };
@@ -60,4 +61,20 @@ test('godkend: kalenderfejl giver ikke en ekstra begivenhed', async () => {
 test('godkend: er begivenheden slettet i iCloud, oprettes en ny', async () => {
   const s = setup({ ...godkendt, status: 'forslag' }, missing); await s.call({ action: 'approve', days: [day] });
   assert.deepEqual(s.sent, ['update', 'create']); assert.equal(s.db.meal_plan[0].calendar_uid, 'u2');
+});
+
+const egen = { title: 'Mormors gryde', start: day, end: '2026-12-24', allDay: true, calendar: 'Madplan', uid: 'mormor' };
+const ok = (b) => (b.action === 'hent' ? { events: [egen, { ...egen, calendar: 'Familie', uid: 'x' }] } : { uid: 'u2' });
+test('godkend: en ret, familien selv har skrevet i kalenderen, rettes i stedet for at give to', async () => {
+  const s = setup({ day, recipe_id: 'gl', status: 'forslag', calendar_uid: null }, ok); await s.call({ action: 'approve', days: [day] });
+  assert.deepEqual(s.sent, ['hent', 'update']); assert.equal(s.db.meal_plan[0].calendar_uid, 'mormor');
+});
+test('kalender: viser familiens egne retter, men ikke dem, appen selv har lagt ind', async () => {
+  const fri = setup({ ...godkendt, day: '2026-12-22' }, ok); assert.deepEqual(await fri.call({ action: 'calendar', from: '2026-12-21', days: 7 }), { days: { [day]: 'Mormors gryde' } });
+  const kendt = setup({ ...godkendt, calendar_uid: 'mormor' }, ok); assert.deepEqual(await kendt.call({ action: 'calendar', from: '2026-12-21', days: 7 }), { days: {} });
+});
+test('egen ret: interne og usikre links afvises', async () => {
+  for (const url of ['https://localhost/x', 'https://127.0.0.1/', 'https://[::1]/', 'https://a.internal/', 'file:///etc/passwd', 'https://example.com:8080/']) {
+    const r = await setup(godkendt, ok).call({ action: 'recipe', url }); assert.match(r.error, /almindelig hjemmeside/, url);
+  }
 });
