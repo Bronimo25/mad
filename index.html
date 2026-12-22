@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <script>/* Altid https, når siden har et certifikat: Face ID (passkeys) virker kun på sikre sider */if(location.protocol==="http:"&&!/^(localhost|127\.)/.test(location.hostname))fetch("https://"+location.host+"/",{mode:"no-cors",cache:"no-store"}).then(function(){location.replace("https:"+location.href.slice(5))},function(){});</script>
+<script src="bronimo-settings.js" data-default-theme="auto"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Mad</title>
 <link rel="manifest" href="manifest.json">
@@ -15,14 +16,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Mad">
 <meta name="format-detection" content="telephone=no">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script src="vendor/supabase-2.121.0.js"></script>
 <script src="passkey.js"></script>
 <script src="bronimo-sheet.js"></script>
-<script src="mad-maal.js?v=20261214c"></script>
-<link rel="stylesheet" href="style.css?v=20261214c">
+<script src="mad-maal.js?v=20261222b"></script>
+<link rel="stylesheet" href="style.css?v=20261222b">
 </head>
 <body>
 
@@ -67,6 +66,8 @@
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button class="toast-act hidden" id="toastAct" type="button"></button></div>
 
-<script src="app.js?v=20261222a"></script>
+<script src="iaften.js?v=20261222b"></script>
+<script src="retter.js?v=20261222b"></script>
+<script src="app.js?v=20261222b"></script>
 </body>
 </html>
