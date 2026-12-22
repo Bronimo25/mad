@@ -526,7 +526,7 @@ async function addToShopping(items, listId, entries) {
   const have = new Set((existing || []).map((e) => looseKey(e.name)));
   const dayNote = (it) => [...it.days].sort().map((d) => DAY_NAMES[fromIso(d).getDay()]).join(', ');
   const rows = items.filter((i) => !have.has(looseKey(i.name))).map((i) => ({
-    list_id: listId, name: i.name, qty: shopQty(i) || null, category: i.category || 'Andet', store: i.store || null,
+    list_id: listId, name: i.name, qty: shopQty(i), category: i.category || 'Andet', store: i.store || null,
     note: entries.length === 1 ? `🍽️ ${entries[0].recipe.name}` : (i.days.size ? `🍽️ ${dayNote(i)}` : '🍽️ Madplan'),
     added_by: state.me || 'Mad', checked: false, urgent: false,
   }));

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mad-v14';
+const CACHE_NAME = 'mad-v15';
 const SHELL_FILES = [
   './',
   './index.html',
