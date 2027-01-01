@@ -47,9 +47,10 @@
   const isDark = () => (theme() === 'auto' ? !!(mq && mq.matches) : theme() === 'dark');
 
   // theme-color: appens to <meta media=…> (lys/mørk) sættes begge til det valgte temas farve
-  let metas = null;
+  // Første kald sker, før metas er læst ind i <head>. En tom liste må derfor ikke gemmes.
+  let metas = [];
   function syncMeta(dark) {
-    if (!metas) {
+    if (!metas.length) {
       metas = [...document.querySelectorAll('meta[name="theme-color"][media]')];
       metas.forEach((m) => { m.dataset.bsOrig = m.getAttribute('content'); });
     }
