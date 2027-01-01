@@ -313,18 +313,19 @@ function openSwap(day) {
     <h2>${esc(fmtDay(day)[0].toUpperCase() + fmtDay(day).slice(1))}</h2>
     <div class="muted">${cur ? `Nu: ${esc(cur.emoji)} ${esc(cur.name)}` : calTitle(day) ? `Fra kalenderen: ${esc(calTitle(day))}. Vælger du en ny ret, erstatter den teksten i kalenderen, når du godkender.` : 'Ingen ret endnu'}</div>
     <div class="section-label">Spørg Claude</div>
-    <input class="input" id="swapWish" placeholder="Ønske (valgfrit), fx fisk, hurtig, vegetar" maxlength="200">
+    <input class="input" id="swapWish" placeholder="Skriv selv, fx noget med oksekød (valgfrit)" maxlength="200">
     <div class="chips">${['Hurtig', 'Fisk', 'Vegetar', 'Børnefavorit', 'Rester', 'Hyggemad'].map((c) => `<button class="chip" data-wish="${c}" type="button">${c}</button>`).join('')}</div>
     <button class="btn" id="swapAsk" type="button" style="margin-top:.5rem">✨ Ny ret fra Claude</button>
     ${favs.length ? `<div class="section-label">Eller vælg en gemt ret</div>
       <div class="card rlist">${favs.map((r) => `<button class="r" data-pick="${r.id}" type="button"><span class="em">${esc(r.emoji)}</span><span style="flex:1"><b>${esc(r.name)}</b><div class="meta">${[r.minutes ? `${r.minutes} min` : '', r.kcal ? `${num(r.kcal)} kcal` : '', r.protein ? `${num(r.protein)} g protein` : ''].filter(Boolean).join(' · ')}</div></span>${r.favorite ? '<span class="star">★</span>' : ''}</button>`).join('')}</div>` : ''}
     ${p ? '<button class="btn ghost danger-btn" id="swapClear" type="button" style="margin-top:.8rem">Fjern fra madplanen</button>' : ''}
   `);
-  $('sheetBody').querySelectorAll('[data-wish]').forEach((c) => c.onclick = () => {
-    c.classList.toggle('on');
-    $('swapWish').value = [...$('sheetBody').querySelectorAll('[data-wish].on')].map((x) => x.dataset.wish.toLowerCase()).join(', ');
-  });
-  $('swapAsk').onclick = () => { const w = $('swapWish').value.trim(); closeSheet(); suggestDays([day], w); };
+  // Knapperne lægges til teksten, når der spørges, så det, man selv har skrevet, bliver stående
+  $('sheetBody').querySelectorAll('[data-wish]').forEach((c) => c.onclick = () => c.classList.toggle('on'));
+  $('swapAsk').onclick = () => {
+    const w = [$('swapWish').value.trim(), ...[...$('sheetBody').querySelectorAll('[data-wish].on')].map((x) => x.dataset.wish.toLowerCase())].filter(Boolean).join(', ');
+    closeSheet(); suggestDays([day], w);
+  };
   $('sheetBody').querySelectorAll('[data-pick]').forEach((b) => b.onclick = async () => {
     closeSheet(); busy(true, 'Gemmer…', '');
     try { await fn({ action: 'set', day, recipe_id: b.dataset.pick }); await loadAll(); render(); toast('Retten er byttet'); }
